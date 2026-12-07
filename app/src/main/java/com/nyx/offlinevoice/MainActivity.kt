@@ -53,6 +53,7 @@ class MainActivity : Activity() {
     private var asrInferenceMs = -1L
     private var asrRtf = -1.0
     private val asrEngine = SpanishAsrEngine()
+    private val russianAsrEngine = RussianAsrEngine()
     private val translationEngine = OfflineTranslationEngine()
     private var sourceIsRussian = true
     private var lastTranslatedText = ""
@@ -73,6 +74,7 @@ class MainActivity : Activity() {
     private lateinit var cpuResultView: TextView
     private lateinit var asrInfoView: TextView
     private lateinit var asrResultView: TextView
+    private lateinit var russianAsrInfoView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -92,6 +94,12 @@ class MainActivity : Activity() {
             asrInfoView.text = "Файлы модели уже на диске: " +
                 "%.1f".format(Locale.US, storedModelBytes / 1_048_576.0) +
                 " MiB. Нажми «Загрузить ASR из файлов», повторной загрузки быть не должно."
+        }
+        val storedRussianModelBytes = russianAsrEngine.modelDiskBytes(this)
+        if (storedRussianModelBytes > 0L) {
+            russianAsrInfoView.text = "Русская модель уже на диске: " +
+                "%.1f".format(Locale.US, storedRussianModelBytes / 1_048_576.0) +
+                " MiB. Файлы проверяются при загрузке."
         }
         if (previousCrashNotice != null) {
             statusView.text = "Обнаружено аварийное завершение: " + previousCrashNotice
@@ -152,7 +160,7 @@ class MainActivity : Activity() {
 
         root.addView(actionButton("Подготовить офлайн-перевод (загрузить языковые пакеты)", ::prepareTranslation))
         root.addView(actionButton("Перевести и озвучить", ::translateAndSpeak))
-        voiceInputButton = actionButton("Сказать по-испански и перевести", ::startSpanishVoiceTranslation)
+        voiceInputButton = actionButton("Сказать по-русски и перевести", ::startVoiceTranslation)
         root.addView(voiceInputButton)
 
         section(root, "Перевод")
@@ -162,7 +170,7 @@ class MainActivity : Activity() {
         root.addView(actionButton("Очистить поля", ::clearConversation))
 
         root.addView(text(
-            "Первичная загрузка: языковые пакеты ML Kit (примерно 30 MB на язык) и ASR испанского (~37 MB). После установки моделей перевод и распознавание работают офлайн. Для аргентинского голоса пока используется установленный системный офлайн-голос; Piper Daniela добавим отдельно.",
+            "Первичная загрузка: русская ASR-модель (~74 MiB), испанская Rioplatense ASR (~37 MiB) и языковые пакеты перевода ML Kit (около 30 MiB на язык). После установки моделей речь распознаётся и текст переводится на устройстве. Для аргентинского голоса пока используется системный офлайн-TTS; Piper Daniela добавим отдельно.",
             12, Color.rgb(160, 176, 196), false
         ).apply { setPadding(0, dp(12), 0, dp(4)) })
 
@@ -187,6 +195,12 @@ class MainActivity : Activity() {
         micResultView = panelText("Микрофон ещё не проверялся")
         debugContainer.addView(micResultView)
         debugContainer.addView(actionButton("Удалить скачанную ASR-модель", ::confirmModelCleanup))
+
+        section(debugContainer, "Русский ASR")
+        russianAsrInfoView = panelText("Модель не загружена")
+        debugContainer.addView(russianAsrInfoView)
+        debugContainer.addView(actionButton("Загрузить русскую ASR-модель", { prepareRussianAsr() }))
+        debugContainer.addView(actionButton("Удалить русскую ASR-модель", ::confirmRussianModelCleanup))
 
         section(debugContainer, "Системный синтез речи")
         ttsInfoView = panelText("Проверка Android TTS...")
@@ -334,11 +348,11 @@ class MainActivity : Activity() {
         directionView.text = "$source  →  $target"
         sourceLabelView.text = "Исходный текст ($source)"
         voiceInputButton.text = if (sourceIsRussian) {
-            "Русское распознавание добавляется следующим этапом"
+            "Сказать по-русски и перевести на испанский"
         } else {
-            "Сказать по-испански и перевести на русский"
+            "Сказать по-аргентински и перевести на русский"
         }
-        voiceInputButton.isEnabled = !sourceIsRussian
+        voiceInputButton.isEnabled = true
     }
 
     private fun toggleDebugPanel() {
@@ -457,27 +471,36 @@ class MainActivity : Activity() {
         if (result == TextToSpeech.ERROR) setStatus("Системный TTS вернул ошибку")
     }
 
-    private fun startSpanishVoiceTranslation() {
-        if (sourceIsRussian) {
-            setStatus("Переключи направление на испанский → русский для голосового ввода")
-            return
-        }
+    private fun startVoiceTranslation() {
+        val russianSource = sourceIsRussian
         if (!hasMicrophonePermission()) {
             requestMicrophonePermission()
             return
         }
+
+        val languageLabel = if (russianSource) "по-русски" else "по-аргентински"
+        val languageTag = if (russianSource) "ru-RU" else "es-AR"
         val continueCapture = {
-            setStatus("Говори по-аргентински. Записываю 5 секунд...")
+            setStatus("Говори $languageLabel. Записываю 5 секунд...")
             worker.execute {
                 try {
                     val pcm = capturePcm(5_000)
                     micResult = describePcmSignal(pcm, "Conversation capture")
                     diagnostics.save("mic_result", micResult)
-                    val result = asrEngine.transcribe(pcm)
-                    diagnostics.save("asr_run_result", result.text)
-                    diagnostics.event("VOICE_SOURCE es-AR text_chars=" + result.text.length)
+                    val result = if (russianSource) {
+                        russianAsrEngine.transcribe(pcm)
+                    } else {
+                        asrEngine.transcribe(pcm)
+                    }
+                    diagnostics.save(
+                        if (russianSource) "ru_asr_run_result" else "asr_run_result",
+                        result.text
+                    )
+                    diagnostics.event("VOICE_SOURCE $languageTag text_chars=" + result.text.length)
                     mainHandler.post {
-                        if (result.text.isBlank()) {
+                        if (sourceIsRussian != russianSource) {
+                            setStatus("Направление изменилось во время записи. Повтори ввод.")
+                        } else if (result.text.isBlank()) {
                             setStatus("Речь не распознана. Попробуй говорить чуть медленнее.")
                         } else {
                             inputView.setText(result.text)
@@ -485,17 +508,26 @@ class MainActivity : Activity() {
                         }
                     }
                 } catch (error: Throwable) {
-                    diagnostics.recordFailure("SPANISH_VOICE_TRANSLATION", error)
+                    diagnostics.recordFailure("VOICE_TRANSLATION_$languageTag", error)
                     mainHandler.post {
                         setStatus("Ошибка голосового перевода: " + (error.message ?: error.javaClass.simpleName))
                     }
                 }
             }
         }
-        if (asrEngine.isLoaded()) {
-            continueCapture()
+
+        if (russianSource) {
+            if (russianAsrEngine.isLoaded()) {
+                continueCapture()
+            } else {
+                prepareRussianAsr(continueCapture)
+            }
         } else {
-            prepareSpanishAsr(continueCapture)
+            if (asrEngine.isLoaded()) {
+                continueCapture()
+            } else {
+                prepareSpanishAsr(continueCapture)
+            }
         }
     }
 
@@ -533,6 +565,8 @@ class MainActivity : Activity() {
         asrInfoView.text = "Модель: загрузка началась"
         worker.execute {
             try {
+                // Only one native recognizer is kept in memory at a time.
+                russianAsrEngine.close()
                 var lastLoggedProgress = ""
                 val result = asrEngine.load(
                     context = this,
@@ -573,6 +607,68 @@ class MainActivity : Activity() {
                 mainHandler.post {
                     asrInfoView.text = asrLoadResult
                     setStatus("Не удалось подготовить ASR-модель")
+                    refreshReport()
+                }
+            }
+        }
+    }
+
+    private fun prepareRussianAsr(onReady: (() -> Unit)? = null) {
+        if (russianAsrEngine.isLoaded()) {
+            setStatus("Русский ASR уже загружен")
+            onReady?.invoke()
+            return
+        }
+        diagnostics.stage("ru_asr_load_requested")
+        setStatus("Проверка файлов и подготовка русской ASR-модели...")
+        russianAsrInfoView.text = "Русская модель: загрузка началась"
+        worker.execute {
+            try {
+                // Keep only one native recognizer resident to limit peak RAM.
+                asrEngine.close()
+                var lastLoggedProgress = ""
+                val result = russianAsrEngine.load(
+                    context = this,
+                    onProgress = { message ->
+                        if (message != lastLoggedProgress) {
+                            diagnostics.event("RU_ASR_PROGRESS " + message)
+                            lastLoggedProgress = message
+                        }
+                        mainHandler.post {
+                            russianAsrInfoView.text = "Русская модель: " + message
+                        }
+                    },
+                    onStage = { stage ->
+                        diagnostics.stage("ru_" + stage)
+                        if (stage.startsWith("native_recognizer_create")) {
+                            diagnostics.event("RU_ASR_MEMORY_CHECKPOINT " + memorySnapshot())
+                        }
+                    }
+                )
+                val summary = "Файлы: " +
+                    "%.1f".format(Locale.US, result.modelBytes / 1_048_576.0) +
+                    " MiB; recognizer: " + result.modelLoadMs + " мс"
+                diagnostics.save("ru_asr_load_result", summary)
+                diagnostics.stage("ru_asr_ready")
+                mainHandler.post {
+                    russianAsrInfoView.text = "Русская модель готова\n" + summary
+                    setStatus("Русский ASR загружен. Распознавание работает офлайн.")
+                    refreshReport()
+                    onReady?.invoke()
+                }
+            } catch (error: Throwable) {
+                diagnostics.recordFailure("RU_ASR_LOAD", error)
+                diagnostics.save(
+                    "ru_asr_load_result",
+                    "Ошибка загрузки: " + (error.message ?: error.javaClass.simpleName)
+                )
+                diagnostics.stage("ru_asr_load_failed_" + error.javaClass.simpleName)
+                if (error is VirtualMachineError || error is ThreadDeath) throw error
+                mainHandler.post {
+                    russianAsrInfoView.text =
+                        "Ошибка загрузки русской модели: " +
+                            (error.message ?: error.javaClass.simpleName)
+                    setStatus("Не удалось подготовить русскую ASR-модель")
                     refreshReport()
                 }
             }
@@ -986,6 +1082,46 @@ class MainActivity : Activity() {
         return directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
+    private fun confirmRussianModelCleanup() {
+        val bytes = russianAsrEngine.modelDiskBytes(this)
+        AlertDialog.Builder(this)
+            .setTitle("Удалить русскую ASR-модель?")
+            .setMessage(
+                "Будут удалены файлы русской модели и незавершённые загрузки. " +
+                    "Можно освободить примерно " +
+                    "%.1f MiB".format(Locale.US, bytes / 1_048_576.0) +
+                    ". Испанская ASR-модель и пакеты перевода останутся."
+            )
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Удалить") { _, _ ->
+                setStatus("Удаление русской ASR-модели...")
+                worker.execute {
+                    try {
+                        russianAsrEngine.close()
+                        val modelDir = russianAsrEngine.modelDirectory(this)
+                        val removed = if (modelDir.exists()) modelDir.deleteRecursively() else true
+                        diagnostics.save("ru_asr_load_result", "Модель удалена пользователем")
+                        diagnostics.stage("ru_asr_cleanup_completed")
+                        diagnostics.event("RU_MODEL_CLEANUP removed=" + removed)
+                        mainHandler.post {
+                            russianAsrInfoView.text = "Русская ASR-модель удалена"
+                            setStatus(
+                                if (removed) "Файлы русской модели удалены"
+                                else "Не все файлы русской модели удалось удалить"
+                            )
+                            refreshReport()
+                        }
+                    } catch (error: Throwable) {
+                        diagnostics.recordFailure("RU_MODEL_CLEANUP", error)
+                        mainHandler.post {
+                            setStatus("Ошибка очистки русской модели: " + error.message)
+                        }
+                    }
+                }
+            }
+            .show()
+    }
+
     private fun memorySnapshot(): String {
         val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val memory = ActivityManager.MemoryInfo()
@@ -1081,6 +1217,7 @@ class MainActivity : Activity() {
         tts?.shutdown()
         translationEngine.close()
         asrEngine.close()
+        russianAsrEngine.close()
         worker.shutdownNow()
         super.onDestroy()
     }
