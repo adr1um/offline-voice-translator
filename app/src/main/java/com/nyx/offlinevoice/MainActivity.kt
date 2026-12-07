@@ -660,6 +660,7 @@ class MainActivity : Activity() {
         )
         val segments = ArrayList<FloatArray>()
         var totalSamples = 0
+        var heardSpeech = false
         val started = SystemClock.elapsedRealtime()
         vad.reset()
         try {
@@ -674,6 +675,7 @@ class MainActivity : Activity() {
                 if (count == 0) continue
                 val samples = FloatArray(count) { block[it] / 32768.0f }
                 vad.acceptWaveform(samples)
+                if (vad.isSpeechDetected()) heardSpeech = true
                 while (!vad.empty()) {
                     val speech = vad.front().samples
                     vad.pop()
@@ -683,7 +685,7 @@ class MainActivity : Activity() {
                     }
                 }
                 if (totalSamples > 0) break
-                if (SystemClock.elapsedRealtime() - started >= noSpeechTimeoutMs) {
+                if (!heardSpeech && SystemClock.elapsedRealtime() - started >= noSpeechTimeoutMs) {
                     error("Речь не обнаружена за 8 секунд. Начни говорить сразу после нажатия.")
                 }
             }
