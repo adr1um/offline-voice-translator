@@ -99,6 +99,8 @@ class MainActivity : Activity() {
         inputView.setText(diagnostics.saved("last_source_text", ""))
         lastTranslatedText = diagnostics.saved("last_translation", "")
         if (lastTranslatedText.isNotBlank()) outputView.text = lastTranslatedText
+        currentLanguagePair = diagnostics.saved("language_pair", "ru-es")
+            .takeIf { it == "ru-es" || it == "ru-en" } ?: "ru-es"
         updateDirectionUi()
         val storedModelBytes = asrEngine.modelDiskBytes(this)
         if (storedModelBytes > 0L) {
@@ -1192,6 +1194,44 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun appVersionCode(): Long {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+    }
+
+    private fun signingCertificateSha256(): String {
+        return try {
+            val certificateBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES,
+                )
+                val signing = info.signingInfo ?: return "unavailable"
+                val signatures = if (signing.hasMultipleSigners()) {
+                    signing.apkContentsSigners
+                } else {
+                    signing.signingCertificateHistory
+                }
+                signatures.firstOrNull()?.toByteArray()
+            } else {
+                @Suppress("DEPRECATION")
+                val legacyInfo = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+                @Suppress("DEPRECATION")
+                val legacySignatures = legacyInfo.signatures
+                legacySignatures?.firstOrNull()?.toByteArray()
+            } ?: return "unavailable"
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(certificateBytes)
+            digest.joinToString(":") { "%02X".format(it) }
+        } catch (error: Exception) {
+            "error: " + (error.message ?: error.javaClass.simpleName)
+        }
+    }
+
     private fun refreshReport() {
         if (!::reportView.isInitialized) return
         val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
@@ -1209,11 +1249,17 @@ class MainActivity : Activity() {
 
         val details = buildString {
             append("Устройство: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append('\n')
+            append("RAM SKU: ").append(memory.totalMem / (1024 * 1024)).append(" MiB (physical total reported by Android)\n")
             append("Android: ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n")
             append("Build: ").append(Build.DEVICE).append(" / ").append(Build.HARDWARE).append('\n')
             append("ABI: ").append(Build.SUPPORTED_ABIS.joinToString()).append('\n')
             append("CPU cores: ").append(Runtime.getRuntime().availableProcessors()).append('\n')
-            append("App version: ").append(packageManager.getPackageInfo(packageName, 0).versionName).append('\n')
+            val packageInfo = packageManager.getPackageInfo(packageName, 0)
+            append("App package: ").append(packageName).append('\n')
+            append("App version: ").append(packageInfo.versionName).append('\n')
+            append("App versionCode: ").append(appVersionCode()).append('\n')
+            append("Signing certificate SHA-256: ").append(signingCertificateSha256()).append('\n')
+            append("Language pair: ").append(currentLanguagePair).append('\n')
             append("Java heap max/total/free: ")
                 .append(Runtime.getRuntime().maxMemory() / (1024 * 1024)).append("/")
                 .append(Runtime.getRuntime().totalMemory() / (1024 * 1024)).append("/")
@@ -1257,6 +1303,15 @@ class MainActivity : Activity() {
                 .append(if (ruRtf >= 0.0) "%.3f".format(Locale.US, ruRtf) else "not tested")
                 .append('\n')
             append("sherpa-onnx Russian: ").append(if (russianAsrEngine.isLoaded()) "loaded" else "not loaded").append('\n')
+            append("English ASR model: ").append(diagnostics.saved("en_asr_load_result", "not loaded")).append('\n')
+            append("English ASR loaded: ").append(englishAsrEngine.isLoaded()).append('\n')
+            append("English ASR load ms: ").append(diagnostics.savedLong("en_asr_load_ms", -1L)).append('\n')
+            append("English ASR model files: ").append(englishAsrEngine.modelDiskBytes(this@MainActivity)).append(" bytes\n")
+            append("Silero VAD loaded: ").append(vadEngine.isLoaded()).append('\n')
+            append("Silero VAD model files: ").append(vadEngine.modelDiskBytes(this@MainActivity)).append(" bytes\n')
+            append("Supertonic TTS loaded: ").append(supertonicTtsEngine.isLoaded()).append('\n')
+            append("Supertonic TTS model files: ").append(supertonicTtsEngine.modelDiskBytes(this@MainActivity)).append(" bytes\n')
+            append("Voice capture active: ").append(voiceCaptureActive).append('\n')
             append("Current ASR stage: ").append(diagnostics.currentStage()).append('\n')
             append("Previous unexpected exit: ").append(diagnostics.previousInterruption()).append('\n')
             append("Last Java/Kotlin exception: ").append(diagnostics.lastException()).append('\n')
@@ -1416,6 +1471,75 @@ class MainActivity : Activity() {
         return directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
+    private fun confirmEnglishModelCleanup() {
+        val bytes = englishAsrEngine.modelDiskBytes(this)
+        AlertDialog.Builder(this)
+            .setTitle("Удалить English ASR?")
+            .setMessage("Освободится примерно " +
+                "%.1f MiB".format(Locale.US, bytes / 1_048_576.0) +
+                ". Модели русского и испанского распознавания останутся.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Удалить") { _, _ ->
+                worker.execute {
+                    englishAsrEngine.close()
+                    val directory = englishAsrEngine.modelDirectory(this)
+                    val removed = !directory.exists() || directory.deleteRecursively()
+                    diagnostics.save("en_asr_load_result", "Удалено пользователем")
+                    diagnostics.event("EN_ASR_CLEANUP removed=" + removed)
+                    mainHandler.post {
+                        englishAsrInfoView.text = "English ASR удалён"
+                        setStatus(if (removed) "English ASR удалён" else "Не все файлы удалены")
+                        refreshReport()
+                    }
+                }
+            }.show()
+    }
+
+    private fun confirmVadCleanup() {
+        val bytes = vadEngine.modelDiskBytes(this)
+        AlertDialog.Builder(this)
+            .setTitle("Удалить Silero VAD?")
+            .setMessage("Освободится примерно " +
+                "%.1f MiB".format(Locale.US, bytes / 1_048_576.0) + ".")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Удалить") { _, _ ->
+                worker.execute {
+                    vadEngine.close()
+                    val directory = vadEngine.modelDirectory(this)
+                    val removed = !directory.exists() || directory.deleteRecursively()
+                    diagnostics.event("VAD_CLEANUP removed=" + removed)
+                    mainHandler.post {
+                        vadInfoView.text = "Silero VAD удалён"
+                        setStatus(if (removed) "VAD-модель удалена" else "Не все файлы удалены")
+                        refreshReport()
+                    }
+                }
+            }.show()
+    }
+
+    private fun confirmSupertonicCleanup() {
+        val bytes = supertonicTtsEngine.modelDiskBytes(this)
+        AlertDialog.Builder(this)
+            .setTitle("Удалить Supertonic 3?")
+            .setMessage("Освободится примерно " +
+                "%.1f MiB".format(Locale.US, bytes / 1_048_576.0) +
+                ". Системный голос es-AR останется доступен.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Удалить") { _, _ ->
+                worker.execute {
+                    supertonicTtsEngine.close()
+                    val directory = supertonicTtsEngine.modelDirectory(this)
+                    val removed = !directory.exists() || directory.deleteRecursively()
+                    diagnostics.event("SUPERTONIC_CLEANUP removed=" + removed)
+                    mainHandler.post {
+                        neuralTtsInfoView.text = "Supertonic 3 удалён"
+                        setStatus(if (removed) "Нейроголос удалён" else "Не все файлы удалены")
+                        refreshReport()
+                    }
+                }
+            }.show()
+    }
+
     private fun confirmRussianModelCleanup() {
         val bytes = russianAsrEngine.modelDiskBytes(this)
         AlertDialog.Builder(this)
@@ -1553,11 +1677,16 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         diagnostics.stage("activity_destroyed")
         diagnostics.endSession()
+        stopVoiceCaptureRequested = true
+        supertonicTtsEngine.stop()
         tts?.stop()
         tts?.shutdown()
         translationEngine.close()
+        vadEngine.close()
+        supertonicTtsEngine.close()
         asrEngine.close()
         russianAsrEngine.close()
+        englishAsrEngine.close()
         worker.shutdownNow()
         super.onDestroy()
     }
