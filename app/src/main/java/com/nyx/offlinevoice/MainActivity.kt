@@ -475,117 +475,243 @@ class MainActivity : Activity() {
 
     private fun speakTranslatedText(value: String, languageCode: String) {
         val engine = tts
-        if (engine == null) {
-            setStatus("Системный синтез речи ещё запускается")
+        val localArgentineVoice = if (languageCode == "es") {
+            engine?.voices.orEmpty().firstOrNull {
+                it.locale.language.equals("es", true) &&
+                    it.locale.country.equals("AR", true) &&
+                    !it.isNetworkConnectionRequired
+            }
+        } else null
+
+        // Prefer a real offline Rioplatense voice when the phone provides one.
+        if (localArgentineVoice != null && engine != null) {
+            engine.voice = localArgentineVoice
+            selectedVoiceDescription = localArgentineVoice.locale.toLanguageTag() +
+                " / " + localArgentineVoice.name + " / offline=true"
+            diagnostics.save("tts_voice", selectedVoiceDescription)
+            val utteranceId = "nyx-translation-" + SystemClock.elapsedRealtime()
+            engine.setSpeechRate(0.96f)
+            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {
+                    mainHandler.post { setStatus("Озвучивание локальным голосом es-AR") }
+                }
+                override fun onDone(id: String?) {
+                    mainHandler.post { setStatus("Готово. Перевод озвучен локально.") }
+                }
+                override fun onError(id: String?) {
+                    mainHandler.post { setStatus("Системный es-AR TTS завершился ошибкой") }
+                }
+            })
+            if (engine.speak(value, TextToSpeech.QUEUE_FLUSH, null, utteranceId) == TextToSpeech.ERROR) {
+                setStatus("Системный TTS вернул ошибку")
+            }
             return
         }
-        val localVoice = engine.voices.orEmpty().firstOrNull {
-            it.locale.language.equals(languageCode, true) &&
-                !it.isNetworkConnectionRequired &&
-                (languageCode != "es" || it.locale.country.equals("AR", true))
-        } ?: engine.voices.orEmpty().firstOrNull {
-            it.locale.language.equals(languageCode, true) && !it.isNetworkConnectionRequired
-        }
 
-        if (localVoice == null) {
-            val languageName = if (languageCode == "ru") "русский" else "испанский"
-            setStatus("Перевод готов, но офлайн-голос $languageName не установлен. Текст можно скопировать.")
+        if (!supertonicTtsEngine.isLoaded()) {
+            prepareSupertonicTts {
+                speakTranslatedText(value, languageCode)
+            }
             return
         }
 
-        engine.voice = localVoice
-        selectedVoiceDescription = localVoice.locale.toLanguageTag() + " / " +
-            localVoice.name + " / offline=true"
-        diagnostics.save("tts_voice", selectedVoiceDescription)
-        val utteranceId = "nyx-translation-" + SystemClock.elapsedRealtime()
-        engine.setSpeechRate(0.96f)
-        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String?) {
-                mainHandler.post { setStatus("Озвучивание: " + localVoice.locale.toLanguageTag()) }
+        setStatus("Озвучивание автономным нейроголосом...")
+        worker.execute {
+            try {
+                val elapsed = supertonicTtsEngine.speak(value, languageCode) { message ->
+                    mainHandler.post { setStatus(message) }
+                }
+                diagnostics.save("tts_voice", "Supertonic 3 / " + languageCode + " / offline=true")
+                diagnostics.saveLong("tts_last_total_ms", elapsed)
+                diagnostics.event("TTS_DONE language=" + languageCode + " total_ms=" + elapsed)
+                mainHandler.post {
+                    ttsResult = "Supertonic 3: озвучено за " + elapsed + " мс"
+                    ttsResultView.text = ttsResult
+                    neuralTtsInfoView.text = "Supertonic 3 загружен. Последняя озвучка: " + elapsed + " мс."
+                    setStatus("Готово. Перевод озвучен локально.")
+                    refreshReport()
+                }
+            } catch (error: Throwable) {
+                diagnostics.recordFailure("SUPERTONIC_TTS", error)
+                mainHandler.post {
+                    setStatus("Ошибка автономной озвучки: " + (error.message ?: error.javaClass.simpleName))
+                    refreshReport()
+                }
             }
-            override fun onDone(id: String?) {
-                mainHandler.post { setStatus("Готово. Перевод озвучен локально.") }
-            }
-            override fun onError(id: String?) {
-                mainHandler.post { setStatus("Не удалось озвучить перевод") }
-            }
-        })
-        val result = engine.speak(value, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
-        if (result == TextToSpeech.ERROR) setStatus("Системный TTS вернул ошибку")
+        }
     }
 
     private fun startVoiceTranslation() {
-        val russianSource = sourceIsRussian
+        if (voiceCaptureActive) {
+            stopVoiceCaptureRequested = true
+            setStatus("Останавливаю запись и завершаю текущую реплику...")
+            return
+        }
         if (!hasMicrophonePermission()) {
             requestMicrophonePermission()
             return
         }
 
-        val languageLabel = if (russianSource) "по-русски" else "по-аргентински"
-        val languageTag = if (russianSource) "ru-RU" else "es-AR"
-        val continueCapture = {
-            setStatus("Говори $languageLabel. Записываю 5 секунд...")
-            worker.execute {
-                try {
-                    val pcm = capturePcm(5_000)
-                    micResult = describePcmSignal(pcm, "Conversation capture")
-                    diagnostics.save("mic_result", micResult)
-                    val result = if (russianSource) {
-                        russianAsrEngine.transcribe(pcm)
+        val sourceCode = sourceLanguageCode()
+        voiceCaptureActive = true
+        stopVoiceCaptureRequested = false
+        updateDirectionUi()
+        setStatus("Подготовка автоматического определения речи...")
+        prepareVad {
+            prepareSourceAsr(sourceCode) {
+                beginVadCapture(sourceCode)
+            }
+        }
+    }
+
+    private fun prepareSourceAsr(language: String, onReady: () -> Unit) {
+        when (language) {
+            "ru" -> prepareRussianAsr(onReady)
+            "es" -> prepareSpanishAsr(onReady)
+            "en" -> prepareEnglishAsr(onReady)
+            else -> {
+                voiceCaptureActive = false
+                updateDirectionUi()
+                setStatus("Неизвестный исходный язык: " + language)
+            }
+        }
+    }
+
+    private fun beginVadCapture(language: String) {
+        setStatus("Говори на языке: " + sourceLanguageName() +
+            ". Пауза завершит реплику. Нажми эту же кнопку для остановки.")
+        worker.execute {
+            try {
+                val pcm = captureSpeechWithVad()
+                require(pcm.isNotEmpty()) { "Не удалось выделить речевую фразу" }
+                micResult = describePcmSignal(pcm, "VAD speech segment")
+                diagnostics.save("mic_result", micResult)
+                val result = when (language) {
+                    "ru" -> russianAsrEngine.transcribe(pcm)
+                    "es" -> asrEngine.transcribe(pcm)
+                    "en" -> englishAsrEngine.transcribe(pcm)
+                    else -> error("Unsupported ASR language: " + language)
+                }
+                val metric = buildString {
+                    append("Распознано символов: ").append(result.text.length)
+                    append("\nДлительность: ").append(result.audioMs).append(" мс")
+                    append("\nASR inference: ").append(result.inferenceMs).append(" мс")
+                    append("\nRTF: ").append("%.3f".format(Locale.US, result.rtf))
+                }
+                diagnostics.save("last_asr_metrics_" + language, metric)
+                diagnostics.saveLong("asr_" + language + "_audio_ms", result.audioMs)
+                diagnostics.saveLong("asr_" + language + "_inference_ms", result.inferenceMs)
+                diagnostics.saveDouble("asr_" + language + "_rtf", result.rtf)
+                diagnostics.event("VOICE_SOURCE " + language + " chars=" + result.text.length +
+                    " inference_ms=" + result.inferenceMs)
+                mainHandler.post {
+                    voiceCaptureActive = false
+                    updateDirectionUi()
+                    if (sourceLanguageCode() != language) {
+                        setStatus("Язык направления изменился во время записи. Повтори ввод.")
+                    } else if (result.text.isBlank()) {
+                        setStatus("Речь не распознана. Попробуй ещё раз.")
                     } else {
-                        asrEngine.transcribe(pcm)
-                    }
-                    if (russianSource) {
-                        val summary = buildString {
-                            append("Распознано символов: ").append(result.text.length)
-                            append("\nАудио: ").append(result.audioMs).append(" мс")
-                            append("\nInference: ").append(result.inferenceMs).append(" мс")
-                            append("\nRTF: ").append("%.3f".format(Locale.US, result.rtf))
+                        when (language) {
+                            "ru" -> russianAsrResultView.text = metric
+                            "es" -> asrResultView.text = metric
+                            "en" -> englishAsrInfoView.text = "Последнее распознавание:\n" + metric
                         }
-                        diagnostics.save("ru_asr_run_result", summary)
-                        diagnostics.saveLong("ru_asr_audio_ms", result.audioMs)
-                        diagnostics.saveLong("ru_asr_inference_ms", result.inferenceMs)
-                        diagnostics.saveDouble("ru_asr_rtf", result.rtf)
-                    } else {
-                        diagnostics.save("asr_run_result", result.text)
+                        inputView.setText(result.text)
+                        translateAndSpeak()
                     }
-                    diagnostics.event("VOICE_SOURCE $languageTag text_chars=" + result.text.length)
-                    mainHandler.post {
-                        if (sourceIsRussian != russianSource) {
-                            setStatus("Направление изменилось во время записи. Повтори ввод.")
-                        } else if (result.text.isBlank()) {
-                            setStatus("Речь не распознана. Попробуй говорить чуть медленнее.")
-                        } else {
-                            if (russianSource) {
-                                russianAsrResultView.text =
-                                    diagnostics.saved("ru_asr_run_result", "Русский ASR завершён")
-                            }
-                            inputView.setText(result.text)
-                            translateAndSpeak()
-                        }
-                    }
-                } catch (error: Throwable) {
-                    diagnostics.recordFailure("VOICE_TRANSLATION_$languageTag", error)
-                    mainHandler.post {
-                        setStatus("Ошибка голосового перевода: " + (error.message ?: error.javaClass.simpleName))
+                    refreshReport()
+                }
+            } catch (error: Throwable) {
+                diagnostics.recordFailure("VOICE_TRANSLATION_" + language, error)
+                mainHandler.post {
+                    voiceCaptureActive = false
+                    updateDirectionUi()
+                    setStatus("Ошибка голосового перевода: " +
+                        (error.message ?: error.javaClass.simpleName))
+                    refreshReport()
+                }
+            } finally {
+                stopVoiceCaptureRequested = false
+            }
+        }
+    }
+
+    private fun captureSpeechWithVad(
+        noSpeechTimeoutMs: Long = 8_000L,
+        maxDurationMs: Long = 15_000L,
+    ): ShortArray {
+        val sampleRate = 16_000
+        val vad = vadEngine.get()
+        val minimumBytes = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        if (minimumBytes <= 0) error("AudioRecord unsupported: " + minimumBytes)
+        val recorder = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            maxOf(minimumBytes * 2, 512 * 2 * 4),
+        )
+        val segments = ArrayList<FloatArray>()
+        var totalSamples = 0
+        val started = SystemClock.elapsedRealtime()
+        vad.reset()
+        try {
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) error("Microphone failed to initialize")
+            recorder.startRecording()
+            val block = ShortArray(512)
+            while (!stopVoiceCaptureRequested &&
+                SystemClock.elapsedRealtime() - started < maxDurationMs
+            ) {
+                val count = recorder.read(block, 0, block.size, AudioRecord.READ_BLOCKING)
+                if (count < 0) error("AudioRecord.read failed: " + count)
+                if (count == 0) continue
+                val samples = FloatArray(count) { block[it] / 32768.0f }
+                vad.acceptWaveform(samples)
+                while (!vad.empty()) {
+                    val speech = vad.front().samples
+                    vad.pop()
+                    if (speech.isNotEmpty()) {
+                        segments += speech
+                        totalSamples += speech.size
                     }
                 }
+                if (totalSamples > 0) break
+                if (SystemClock.elapsedRealtime() - started >= noSpeechTimeoutMs) {
+                    error("Речь не обнаружена за 8 секунд. Начни говорить сразу после нажатия.")
+                }
+            }
+            if (vad.isSpeechDetected() || stopVoiceCaptureRequested) {
+                vad.flush()
+            }
+            while (!vad.empty()) {
+                val speech = vad.front().samples
+                vad.pop()
+                if (speech.isNotEmpty()) {
+                    segments += speech
+                    totalSamples += speech.size
+                }
+            }
+        } finally {
+            try {
+                if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
+            } catch (_: Exception) {
+            }
+            recorder.release()
+        }
+        if (totalSamples == 0) error("VAD не выделил речевой сегмент")
+        val output = ShortArray(totalSamples)
+        var offset = 0
+        for (segment in segments) {
+            for (sample in segment) {
+                output[offset++] = (sample.coerceIn(-1.0f, 1.0f) * 32767.0f).toInt().toShort()
             }
         }
-
-        if (russianSource) {
-            if (russianAsrEngine.isLoaded()) {
-                continueCapture()
-            } else {
-                prepareRussianAsr(continueCapture)
-            }
-        } else {
-            if (asrEngine.isLoaded()) {
-                continueCapture()
-            } else {
-                prepareSpanishAsr(continueCapture)
-            }
-        }
+        return output
     }
 
     private fun confirmTranslationCleanup() {
