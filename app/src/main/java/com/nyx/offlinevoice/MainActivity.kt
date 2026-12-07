@@ -98,7 +98,7 @@ class MainActivity : Activity() {
         setContentView(scroll)
 
         root.addView(text("NYX TRANSLATOR", 13, Color.rgb(53, 208, 186), true))
-        root.addView(text("Device + ASR Benchmark 0.2.0", 25, Color.WHITE, true).apply {
+        root.addView(text("Device + ASR Diagnostics 0.3.0", 25, Color.WHITE, true).apply {
             setPadding(0, dp(5), 0, dp(4))
         })
         root.addView(text(
@@ -199,6 +199,8 @@ class MainActivity : Activity() {
                         "Офлайн-голос испанского не найден; сетевые голоса не используются"
                     ttsResult = "Нет установленного офлайн-голоса испанского"
                 }
+                diagnostics.save("tts_voice", selectedVoiceDescription)
+                diagnostics.save("tts_result", ttsResult)
                 mainHandler.post {
                     ttsInfoView.text = "Движок: " + (engine?.defaultEngine ?: "неизвестен") +
                         "\nГолос: " + selectedVoiceDescription +
@@ -232,6 +234,7 @@ class MainActivity : Activity() {
                 val latency = SystemClock.elapsedRealtime() - startedAt
                 mainHandler.post {
                     ttsResult = "Начало воспроизведения: " + latency + " мс"
+                    diagnostics.save("tts_result", ttsResult)
                     ttsResultView.text = "Результат: " + ttsResult
                     refreshReport()
                 }
@@ -240,6 +243,7 @@ class MainActivity : Activity() {
             override fun onDone(id: String?) {
                 mainHandler.post {
                     ttsResult = "Озвучивание завершено"
+                    diagnostics.save("tts_result", ttsResult)
                     ttsResultView.text = "Результат: " + ttsResult
                     refreshReport()
                 }
@@ -248,6 +252,7 @@ class MainActivity : Activity() {
             override fun onError(id: String?) {
                 mainHandler.post {
                     ttsResult = "Ошибка синтеза речи"
+                    diagnostics.save("tts_result", ttsResult)
                     ttsResultView.text = "Результат: " + ttsResult
                     refreshReport()
                 }
