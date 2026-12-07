@@ -2,6 +2,7 @@ package com.nyx.offlinevoice
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -50,6 +51,8 @@ class MainActivity : Activity() {
     private var asrInferenceMs = -1L
     private var asrRtf = -1.0
     private val asrEngine = SpanishAsrEngine()
+    private lateinit var diagnostics: DiagnosticsStore
+    private var previousCrashNotice: String? = null
 
     private lateinit var reportView: TextView
     private lateinit var statusView: TextView
@@ -62,8 +65,23 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        diagnostics = DiagnosticsStore(this)
+        previousCrashNotice = diagnostics.beginSession()
+        installCrashHandler()
+        restoreSavedResults()
+        diagnostics.stage("activity_on_create")
         createScreen()
         initializeSystemTts()
+        val storedModelBytes = asrEngine.modelDiskBytes(this)
+        if (storedModelBytes > 0L) {
+            asrInfoView.text = "Файлы модели уже на диске: " +
+                "%.1f".format(Locale.US, storedModelBytes / 1_048_576.0) +
+                " MiB. Нажми «Загрузить ASR из файлов», повторной загрузки быть не должно."
+        }
+        if (previousCrashNotice != null) {
+            statusView.text = "Обнаружено аварийное завершение: " + previousCrashNotice
+        }
+        diagnostics.event("activity_created; model_bytes_on_disk=" + storedModelBytes)
         refreshReport()
     }
 
@@ -111,7 +129,8 @@ class MainActivity : Activity() {
         ))
         asrInfoView = panelText("Модель: не загружена")
         root.addView(asrInfoView)
-        root.addView(actionButton("Скачать и загрузить ASR-модель", ::prepareSpanishAsr))
+        root.addView(actionButton("Загрузить ASR (скачать только при необходимости)", ::prepareSpanishAsr))
+        root.addView(actionButton("Удалить скачанную ASR-модель и временные файлы", ::confirmModelCleanup))
         root.addView(text(
             "Тестовая фраза: «Hola, ¿cómo andás? Necesito un turno para mañana». После нажатия говори около 5 секунд.",
             13, Color.rgb(190, 202, 218), false
@@ -138,11 +157,11 @@ class MainActivity : Activity() {
 
         section(root, "6. Отчёт")
         root.addView(text(
-            "Скопируй отчёт после загрузки ASR-модели и выполнения распознавания. Он сравнит память до и после inference.",
+            "Отчёт автоматически сохраняет этапы работы и переживает перезапуск приложения. В нём нет аудиозаписей.",
             13, Color.rgb(190, 202, 218), false
         ))
-        root.addView(actionButton("Скопировать отчёт", ::copyReport))
-        root.addView(actionButton("Поделиться отчётом", ::shareReport))
+        root.addView(actionButton("Поделиться полной диагностикой", ::shareReport))
+        root.addView(actionButton("Скопировать диагностику", ::copyReport))
 
         root.addView(text(
             "NYX • OFFLINE FIRST • NO CLOUD AUDIO",
@@ -255,25 +274,38 @@ class MainActivity : Activity() {
             setStatus("Rioplatense ASR уже загружен")
             return
         }
-        setStatus("Подготовка модели Rioplatense. Первичная загрузка около 37 MB...")
+        diagnostics.stage("asr_load_requested")
+        setStatus("Проверка локальных файлов и подготовка Rioplatense ASR...")
         asrInfoView.text = "Модель: загрузка началась"
         worker.execute {
             try {
-                val result = asrEngine.load(this) { message ->
-                    mainHandler.post { asrInfoView.text = "Модель: " + message }
-                }
+                val result = asrEngine.load(
+                    context = this,
+                    onProgress = { message ->
+                        diagnostics.event("ASR_PROGRESS " + message)
+                        mainHandler.post { asrInfoView.text = "Модель: " + message }
+                    },
+                    onStage = { stage -> diagnostics.stage(stage) }
+                )
                 asrLoadMs = result.modelLoadMs
-                asrLoadResult = "Загружена: " +
+                asrLoadResult = "Файлы: " +
                     "%.1f".format(Locale.US, result.modelBytes / 1_048_576.0) +
-                    " MiB; создание recognizer " + result.modelLoadMs + " мс"
+                    " MiB; recognizer: " + result.modelLoadMs + " мс"
+                diagnostics.save("asr_load_result", asrLoadResult)
+                diagnostics.saveLong("asr_load_ms", asrLoadMs)
+                diagnostics.stage("asr_ready")
                 mainHandler.post {
                     asrInfoView.text = "Модель готова\n" + asrLoadResult
                     setStatus("Rioplatense ASR загружен и готов к офлайн-распознаванию")
                     refreshReport()
                 }
-            } catch (error: Exception) {
+            } catch (error: Throwable) {
+                diagnostics.recordFailure("ASR_LOAD", error)
                 asrLoadResult = "Ошибка загрузки: " +
                     (error.message ?: error.javaClass.simpleName)
+                diagnostics.save("asr_load_result", asrLoadResult)
+                diagnostics.stage("asr_load_failed_" + error.javaClass.simpleName)
+                if (error is VirtualMachineError || error is ThreadDeath) throw error
                 mainHandler.post {
                     asrInfoView.text = asrLoadResult
                     setStatus("Не удалось подготовить ASR-модель")
@@ -306,14 +338,22 @@ class MainActivity : Activity() {
                 }
                 asrInferenceMs = result.inferenceMs
                 asrRtf = result.rtf
+                diagnostics.save("asr_run_result", asrRunResult)
+                diagnostics.saveLong("asr_inference_ms", asrInferenceMs)
+                diagnostics.saveDouble("asr_rtf", asrRtf)
+                diagnostics.stage("asr_transcription_completed")
                 mainHandler.post {
                     asrResultView.text = asrRunResult
                     setStatus("Rioplatense ASR завершил локальное распознавание")
                     refreshReport()
                 }
-            } catch (error: Exception) {
+            } catch (error: Throwable) {
+                diagnostics.recordFailure("ASR_INFERENCE", error)
                 asrRunResult = "Ошибка ASR: " +
                     (error.message ?: error.javaClass.simpleName)
+                diagnostics.save("asr_run_result", asrRunResult)
+                diagnostics.stage("asr_inference_failed_" + error.javaClass.simpleName)
+                if (error is VirtualMachineError || error is ThreadDeath) throw error
                 mainHandler.post {
                     asrResultView.text = asrRunResult
                     setStatus("Тест ASR завершился ошибкой")
@@ -394,6 +434,8 @@ class MainActivity : Activity() {
                     "%.0f".format(Locale.US, rms) + "; peak=" + peak +
                     " (" + "%.1f".format(Locale.US, peakDbfs) + " dBFS); level=" +
                     "%.1f".format(Locale.US, dbfs) + " dBFS"
+                diagnostics.save("mic_result", micResult)
+                diagnostics.event("MIC_TEST " + micResult)
                 mainHandler.post {
                     micResultView.text = "Результат: " + micResult
                     setStatus("Микрофон протестирован. Буфер аудио удалён.")
@@ -448,6 +490,8 @@ class MainActivity : Activity() {
             val elapsedMs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0
             cpuResult = "%.1f".format(Locale.US, elapsedMs) +
                 " мс / 3 000 000 итераций; checksum=" + value
+            diagnostics.save("cpu_result", cpuResult)
+            diagnostics.event("CPU_TEST " + cpuResult)
             mainHandler.post {
                 cpuResultView.text = "Результат: " + cpuResult
                 setStatus("CPU microbenchmark завершён")
@@ -500,7 +544,20 @@ class MainActivity : Activity() {
             append("ASR load ms: ").append(asrLoadMs).append('\n')
             append("ASR inference ms: ").append(asrInferenceMs).append('\n')
             append("ASR RTF: ").append(if (asrRtf >= 0) "%.3f".format(Locale.US, asrRtf) else "not tested").append('\n')
-            append("sherpa-onnx: ").append(if (asrEngine.isLoaded()) "loaded" else "not loaded")
+            append("sherpa-onnx: ").append(if (asrEngine.isLoaded()) "loaded" else "not loaded").append('\n')
+            append("Current ASR stage: ").append(diagnostics.currentStage()).append('\n')
+            append("Previous unexpected exit: ").append(diagnostics.previousInterruption()).append('\n')
+            append("Last Java/Kotlin exception: ").append(diagnostics.lastException()).append('\n')
+            val modelDir = asrEngine.modelDirectory(this)
+            append("Model directory exists: ").append(modelDir.exists()).append('\n')
+            append("Model files total: ").append(asrEngine.modelDiskBytes(this)).append(" bytes\n")
+            if (modelDir.exists()) {
+                modelDir.walkTopDown().filter { it.isFile }.forEach {
+                    append("Model file: ").append(it.name).append(" / ").append(it.length()).append(" bytes\n")
+                }
+            }
+            append("App data free: ").append(filesDir.usableSpace / (1024 * 1024)).append(" MiB\n")
+            append("App cache bytes: ").append(folderSize(cacheDir)).append('\n')
         }
         reportView.text = details
     }
@@ -531,21 +588,107 @@ class MainActivity : Activity() {
         else -> status.toString()
     }
 
-    private fun copyReport() {
+    private fun fullDiagnosticText(): String {
         refreshReport()
+        return reportView.text.toString() +
+            "\n\n=== PERSISTENT EVENT LOG (last 12 KB) ===\n" +
+            diagnostics.logTail() +
+            "\n\n=== LAST EXCEPTION ===\n" + diagnostics.lastException()
+    }
+
+    private fun copyReport() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("Nyx Translator diagnostics", reportView.text))
-        setStatus("Отчёт скопирован в буфер обмена")
+        clipboard.setPrimaryClip(
+            ClipData.newPlainText("Nyx Translator diagnostics", fullDiagnosticText())
+        )
+        setStatus("Полная диагностика скопирована")
     }
 
     private fun shareReport() {
-        refreshReport()
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "Nyx Translator diagnostics")
-            putExtra(Intent.EXTRA_TEXT, reportView.text.toString())
+            putExtra(Intent.EXTRA_SUBJECT, "Nyx Translator 0.3.0 diagnostics")
+            putExtra(Intent.EXTRA_TEXT, fullDiagnosticText())
         }
-        startActivity(Intent.createChooser(intent, "Поделиться диагностикой"))
+        startActivity(Intent.createChooser(intent, "Отправить диагностику"))
+    }
+
+    private fun confirmModelCleanup() {
+        val bytes = asrEngine.modelDiskBytes(this)
+        AlertDialog.Builder(this)
+            .setTitle("Удалить скачанную ASR-модель?")
+            .setMessage(
+                "Будут удалены файлы модели и временные файлы загрузки. " +
+                    "Можно освободить примерно " +
+                    "%.1f MiB".format(Locale.US, bytes / 1_048_576.0) +
+                    ". Журнал диагностики останется."
+            )
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Удалить") { _, _ ->
+                diagnostics.event("model_cleanup_requested")
+                setStatus("Удаление модели...")
+                worker.execute {
+                    try {
+                        asrEngine.close()
+                        val modelDir = asrEngine.modelDirectory(this)
+                        val removed = if (modelDir.exists()) modelDir.deleteRecursively() else true
+                        val cachedBytes = folderSize(cacheDir)
+                        cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+                        diagnostics.save("asr_load_result", "Модель удалена пользователем")
+                        diagnostics.saveLong("asr_load_ms", -1L)
+                        diagnostics.save("asr_run_result", "ASR ещё не проверялся")
+                        diagnostics.saveLong("asr_inference_ms", -1L)
+                        diagnostics.saveDouble("asr_rtf", -1.0)
+                        diagnostics.stage("model_cleanup_completed")
+                        diagnostics.event("MODEL_CLEANUP removed=" + removed + "; cache_bytes_before=" + cachedBytes)
+                        asrLoadResult = "Модель удалена; освобождено около " +
+                            "%.1f MiB".format(Locale.US, bytes / 1_048_576.0)
+                        asrLoadMs = -1L
+                        asrRunResult = "ASR ещё не проверялся"
+                        asrInferenceMs = -1L
+                        asrRtf = -1.0
+                        mainHandler.post {
+                            asrInfoView.text = asrLoadResult
+                            asrResultView.text = "Результат: " + asrRunResult
+                            setStatus(if (removed) "Файлы модели удалены" else "Не все файлы удалось удалить")
+                            refreshReport()
+                        }
+                    } catch (error: Throwable) {
+                        diagnostics.recordFailure("MODEL_CLEANUP", error)
+                        mainHandler.post { setStatus("Ошибка очистки: " + error.message) }
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun folderSize(directory: File): Long {
+        if (!directory.exists()) return 0L
+        return directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    private fun restoreSavedResults() {
+        micResult = diagnostics.saved("mic_result", micResult)
+        cpuResult = diagnostics.saved("cpu_result", cpuResult)
+        ttsResult = diagnostics.saved("tts_result", ttsResult)
+        selectedVoiceDescription = diagnostics.saved("tts_voice", selectedVoiceDescription)
+        asrLoadResult = diagnostics.saved("asr_load_result", asrLoadResult)
+        asrRunResult = diagnostics.saved("asr_run_result", asrRunResult)
+        asrLoadMs = diagnostics.savedLong("asr_load_ms", asrLoadMs)
+        asrInferenceMs = diagnostics.savedLong("asr_inference_ms", asrInferenceMs)
+        asrRtf = diagnostics.savedDouble("asr_rtf", asrRtf)
+    }
+
+    private fun installCrashHandler() {
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                diagnostics.recordFailure("UNCAUGHT thread=" + thread.name, error)
+                diagnostics.stage("uncaught_exception_" + error.javaClass.simpleName)
+            } catch (_: Throwable) {
+            }
+            previousHandler?.uncaughtException(thread, error)
+        }
     }
 
     private fun setStatus(message: String) {
@@ -600,6 +743,8 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        diagnostics.stage("activity_destroyed")
+        diagnostics.endSession()
         tts?.stop()
         tts?.shutdown()
         asrEngine.close()
