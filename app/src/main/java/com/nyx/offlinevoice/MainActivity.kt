@@ -54,10 +54,17 @@ class MainActivity : Activity() {
     private var asrRtf = -1.0
     private val asrEngine = SpanishAsrEngine()
     private val russianAsrEngine = RussianAsrEngine()
+    private val englishAsrEngine = EnglishAsrEngine()
+    private val vadEngine = VadEngine()
+    private val supertonicTtsEngine = SupertonicTtsEngine()
     private val translationEngine = OfflineTranslationEngine()
+    private var currentLanguagePair = "ru-es"
     private var sourceIsRussian = true
+    @Volatile private var voiceCaptureActive = false
+    @Volatile private var stopVoiceCaptureRequested = false
     private var lastTranslatedText = ""
     private lateinit var directionView: TextView
+    private lateinit var languagePairButton: Button
     private lateinit var sourceLabelView: TextView
     private lateinit var inputView: EditText
     private lateinit var outputView: TextView
@@ -76,6 +83,9 @@ class MainActivity : Activity() {
     private lateinit var asrResultView: TextView
     private lateinit var russianAsrInfoView: TextView
     private lateinit var russianAsrResultView: TextView
+    private lateinit var englishAsrInfoView: TextView
+    private lateinit var vadInfoView: TextView
+    private lateinit var neuralTtsInfoView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -101,6 +111,16 @@ class MainActivity : Activity() {
             russianAsrInfoView.text = "Русская модель уже на диске: " +
                 "%.1f".format(Locale.US, storedRussianModelBytes / 1_048_576.0) +
                 " MiB. Файлы проверяются при загрузке."
+        }
+        val storedEnglishModelBytes = englishAsrEngine.modelDiskBytes(this)
+        if (storedEnglishModelBytes > 0L) {
+            englishAsrInfoView.text = "English-модель уже на диске: " +
+                "%.1f".format(Locale.US, storedEnglishModelBytes / 1_048_576.0) + " MiB"
+        }
+        if (vadEngine.modelDiskBytes(this) > 0L) vadInfoView.text = "Silero VAD уже загружен"
+        if (supertonicTtsEngine.modelDiskBytes(this) > 0L) {
+            neuralTtsInfoView.text = "Supertonic 3 уже загружен: " +
+                "%.1f".format(Locale.US, supertonicTtsEngine.modelDiskBytes(this) / 1_048_576.0) + " MiB"
         }
         if (previousCrashNotice != null) {
             statusView.text = "Обнаружено аварийное завершение: " + previousCrashNotice
@@ -136,6 +156,8 @@ class MainActivity : Activity() {
         section(root, "Направление перевода")
         directionView = panelText("")
         root.addView(directionView)
+        languagePairButton = actionButton("Языковая пара: RU ↔ ES-AR", ::toggleLanguagePair)
+        root.addView(languagePairButton)
         root.addView(actionButton("Поменять направление", ::toggleDirection))
 
         sourceLabelView = text("Исходный текст", 14, Color.rgb(190, 202, 218), true)
@@ -207,15 +229,31 @@ class MainActivity : Activity() {
         debugContainer.addView(actionButton("Загрузить русскую ASR-модель", { prepareRussianAsr() }))
         debugContainer.addView(actionButton("Удалить русскую ASR-модель", ::confirmRussianModelCleanup))
 
-        section(debugContainer, "Системный синтез речи")
-        ttsInfoView = panelText("Проверка Android TTS...")
+        section(debugContainer, "Английский ASR")
+        englishAsrInfoView = panelText("English Zipformer не загружен")
+        debugContainer.addView(englishAsrInfoView)
+        debugContainer.addView(actionButton("Загрузить English ASR", { prepareEnglishAsr() }))
+        debugContainer.addView(actionButton("Удалить English ASR", ::confirmEnglishModelCleanup))
+
+        section(debugContainer, "Автоматическое определение конца фразы")
+        vadInfoView = panelText("Silero VAD не загружен")
+        debugContainer.addView(vadInfoView)
+        debugContainer.addView(actionButton("Загрузить Silero VAD", { prepareVad() }))
+        debugContainer.addView(actionButton("Удалить Silero VAD", ::confirmVadCleanup))
+
+        section(debugContainer, "Офлайн-нейроголос")
+        neuralTtsInfoView = panelText("Supertonic 3 не загружен. Поддерживает RU / EN / ES.")
+        debugContainer.addView(neuralTtsInfoView)
+        debugContainer.addView(actionButton("Загрузить Supertonic 3 (около 145 MiB)", { prepareSupertonicTts() }))
+        ttsInfoView = panelText("Проверка системного Android TTS...")
         debugContainer.addView(ttsInfoView)
         ttsResultView = panelText(ttsResult)
         debugContainer.addView(ttsResultView)
-        debugContainer.addView(actionButton("Озвучить тестовую фразу", ::runTtsTest))
+        debugContainer.addView(actionButton("Проверить озвучивание текущего языка", ::runTtsTest))
+        debugContainer.addView(actionButton("Удалить Supertonic 3", ::confirmSupertonicCleanup))
 
         section(debugContainer, "Модели перевода")
-        debugContainer.addView(actionButton("Удалить языковые пакеты RU и ES (освободить место)", ::confirmTranslationCleanup))
+        debugContainer.addView(actionButton("Удалить языковые пакеты RU, ES и EN", ::confirmTranslationCleanup))
 
         section(debugContainer, "Полный диагностический отчёт")
         cpuResultView = panelText("CPU benchmark больше не требуется для обычной работы")
@@ -280,58 +318,28 @@ class MainActivity : Activity() {
     }
 
     private fun runTtsTest() {
-        val engine = tts
-        if (!ttsReady || engine == null) {
-            setStatus("Нет установленного офлайн-голоса испанского")
-            return
+        val language = targetLanguageCode()
+        val sample = when (language) {
+            "ru" -> "Привет. Это проверка автономного синтеза русской речи."
+            "en" -> "Hello. This is a test of offline speech synthesis."
+            else -> "Hola, ¿cómo andás? Esta es una prueba de voz sin conexión."
         }
+        speakTranslatedText(sample, language)
+    }
 
-        val utteranceId = "nyx-" + SystemClock.elapsedRealtime()
-        val startedAt = SystemClock.elapsedRealtime()
-        engine.setSpeechRate(0.95f)
-        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String?) {
-                val latency = SystemClock.elapsedRealtime() - startedAt
-                mainHandler.post {
-                    ttsResult = "Начало воспроизведения: " + latency + " мс"
-                    diagnostics.save("tts_result", ttsResult)
-                    ttsResultView.text = "Результат: " + ttsResult
-                    refreshReport()
-                }
-            }
-
-            override fun onDone(id: String?) {
-                mainHandler.post {
-                    ttsResult = "Озвучивание завершено"
-                    diagnostics.save("tts_result", ttsResult)
-                    ttsResultView.text = "Результат: " + ttsResult
-                    refreshReport()
-                }
-            }
-
-            override fun onError(id: String?) {
-                mainHandler.post {
-                    ttsResult = "Ошибка синтеза речи"
-                    diagnostics.save("tts_result", ttsResult)
-                    ttsResultView.text = "Результат: " + ttsResult
-                    refreshReport()
-                }
-            }
-        })
-        val speakResult = engine.speak(
-            "Hola, ¿cómo andás? Esta es una prueba de voz local.",
-            TextToSpeech.QUEUE_FLUSH,
-            null,
-            utteranceId
-        )
-        if (speakResult == TextToSpeech.ERROR) {
-            ttsResult = "TTS вернул ошибку при запуске"
-            ttsResultView.text = "Результат: " + ttsResult
+    private fun toggleLanguagePair() {
+        currentLanguagePair = if (currentLanguagePair == "ru-es") "ru-en" else "ru-es"
+        sourceIsRussian = true
+        updateDirectionUi()
+        inputView.setText("")
+        outputView.text = "Перевод появится здесь"
+        lastTranslatedText = ""
+        diagnostics.save("language_pair", currentLanguagePair)
+        setStatus(if (currentLanguagePair == "ru-es") {
+            "Выбрана пара русский ↔ аргентинский испанский"
         } else {
-            ttsResult = "Команда передана системному TTS"
-            ttsResultView.text = "Результат: " + ttsResult
-        }
-        refreshReport()
+            "Выбрана пара русский ↔ английский"
+        })
     }
 
     private fun toggleDirection() {
@@ -339,23 +347,56 @@ class MainActivity : Activity() {
         updateDirectionUi()
         outputView.text = "Перевод появится здесь"
         lastTranslatedText = ""
-        setStatus(if (sourceIsRussian) {
-            "Направление: русский → аргентинский испанский. Вводи текст вручную."
-        } else {
-            "Направление: аргентинский испанский → русский. Можно говорить в микрофон."
-        })
+        setStatus("Направление: " + sourceLanguageName() + " → " + targetLanguageName())
+    }
+
+    private fun sourceLanguageCode(): String = when {
+        sourceIsRussian -> "ru"
+        currentLanguagePair == "ru-es" -> "es"
+        else -> "en"
+    }
+
+    private fun targetLanguageCode(): String = if (sourceIsRussian) {
+        if (currentLanguagePair == "ru-es") "es" else "en"
+    } else {
+        "ru"
+    }
+
+    private fun sourceLanguageName(): String = when (sourceLanguageCode()) {
+        "ru" -> "русский"
+        "en" -> "английский"
+        else -> "аргентинский испанский"
+    }
+
+    private fun targetLanguageName(): String = when (targetLanguageCode()) {
+        "ru" -> "русский"
+        "en" -> "английский"
+        else -> "аргентинский испанский"
     }
 
     private fun updateDirectionUi() {
         if (!::directionView.isInitialized) return
-        val source = if (sourceIsRussian) "Русский" else "Español (Argentina)"
-        val target = if (sourceIsRussian) "Español (Argentina)" else "Русский"
+        languagePairButton.text = if (currentLanguagePair == "ru-es") {
+            "Языковая пара: RU ↔ ES-AR"
+        } else {
+            "Языковая пара: RU ↔ EN"
+        }
+        val source = when (sourceLanguageCode()) {
+            "ru" -> "Русский"
+            "en" -> "English"
+            else -> "Español (Argentina)"
+        }
+        val target = when (targetLanguageCode()) {
+            "ru" -> "Русский"
+            "en" -> "English"
+            else -> "Español (Argentina)"
+        }
         directionView.text = "$source  →  $target"
         sourceLabelView.text = "Исходный текст ($source)"
-        voiceInputButton.text = if (sourceIsRussian) {
-            "Сказать по-русски и перевести на испанский"
+        voiceInputButton.text = if (voiceCaptureActive) {
+            "Остановить запись"
         } else {
-            "Сказать по-аргентински и перевести на русский"
+            "Говорить на языке: " + sourceLanguageName()
         }
         voiceInputButton.isEnabled = true
     }
@@ -375,9 +416,6 @@ class MainActivity : Activity() {
         diagnostics.save("last_translation", "")
         setStatus("Поля очищены")
     }
-
-    private fun sourceLanguageCode(): String = if (sourceIsRussian) "ru" else "es"
-    private fun targetLanguageCode(): String = if (sourceIsRussian) "es" else "ru"
 
     private fun prepareTranslation() {
         val source = sourceLanguageCode()
