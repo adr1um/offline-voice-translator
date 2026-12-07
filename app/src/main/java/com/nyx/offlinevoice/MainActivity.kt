@@ -75,6 +75,7 @@ class MainActivity : Activity() {
     private lateinit var asrInfoView: TextView
     private lateinit var asrResultView: TextView
     private lateinit var russianAsrInfoView: TextView
+    private lateinit var russianAsrResultView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -199,6 +200,10 @@ class MainActivity : Activity() {
         section(debugContainer, "Русский ASR")
         russianAsrInfoView = panelText("Модель не загружена")
         debugContainer.addView(russianAsrInfoView)
+        russianAsrResultView = panelText(
+            diagnostics.saved("ru_asr_run_result", "Русский ASR ещё не проверялся")
+        )
+        debugContainer.addView(russianAsrResultView)
         debugContainer.addView(actionButton("Загрузить русскую ASR-модель", { prepareRussianAsr() }))
         debugContainer.addView(actionButton("Удалить русскую ASR-модель", ::confirmRussianModelCleanup))
 
@@ -492,10 +497,20 @@ class MainActivity : Activity() {
                     } else {
                         asrEngine.transcribe(pcm)
                     }
-                    diagnostics.save(
-                        if (russianSource) "ru_asr_run_result" else "asr_run_result",
-                        result.text
-                    )
+                    if (russianSource) {
+                        val summary = buildString {
+                            append("Распознано символов: ").append(result.text.length)
+                            append("\nАудио: ").append(result.audioMs).append(" мс")
+                            append("\nInference: ").append(result.inferenceMs).append(" мс")
+                            append("\nRTF: ").append("%.3f".format(Locale.US, result.rtf))
+                        }
+                        diagnostics.save("ru_asr_run_result", summary)
+                        diagnostics.saveLong("ru_asr_audio_ms", result.audioMs)
+                        diagnostics.saveLong("ru_asr_inference_ms", result.inferenceMs)
+                        diagnostics.saveDouble("ru_asr_rtf", result.rtf)
+                    } else {
+                        diagnostics.save("asr_run_result", result.text)
+                    }
                     diagnostics.event("VOICE_SOURCE $languageTag text_chars=" + result.text.length)
                     mainHandler.post {
                         if (sourceIsRussian != russianSource) {
@@ -503,6 +518,10 @@ class MainActivity : Activity() {
                         } else if (result.text.isBlank()) {
                             setStatus("Речь не распознана. Попробуй говорить чуть медленнее.")
                         } else {
+                            if (russianSource) {
+                                russianAsrResultView.text =
+                                    diagnostics.saved("ru_asr_run_result", "Русский ASR завершён")
+                            }
                             inputView.setText(result.text)
                             translateAndSpeak()
                         }
@@ -649,6 +668,7 @@ class MainActivity : Activity() {
                     "%.1f".format(Locale.US, result.modelBytes / 1_048_576.0) +
                     " MiB; recognizer: " + result.modelLoadMs + " мс"
                 diagnostics.save("ru_asr_load_result", summary)
+                diagnostics.saveLong("ru_asr_load_ms", result.modelLoadMs)
                 diagnostics.stage("ru_asr_ready")
                 mainHandler.post {
                     russianAsrInfoView.text = "Русская модель готова\n" + summary
@@ -935,7 +955,22 @@ class MainActivity : Activity() {
             append("ASR load ms: ").append(asrLoadMs).append('\n')
             append("ASR inference ms: ").append(asrInferenceMs).append('\n')
             append("ASR RTF: ").append(if (asrRtf >= 0) "%.3f".format(Locale.US, asrRtf) else "not tested").append('\n')
-            append("sherpa-onnx: ").append(if (asrEngine.isLoaded()) "loaded" else "not loaded").append('\n')
+            append("sherpa-onnx Spanish: ").append(if (asrEngine.isLoaded()) "loaded" else "not loaded").append('\n')
+            append("Russian ASR model: ")
+                .append(diagnostics.saved("ru_asr_load_result", "not loaded")).append('\n')
+            append("Russian ASR load ms: ")
+                .append(diagnostics.savedLong("ru_asr_load_ms", -1L)).append('\n')
+            append("Russian ASR result: ")
+                .append(diagnostics.saved("ru_asr_run_result", "not tested")).append('\n')
+            append("Russian ASR audio ms: ")
+                .append(diagnostics.savedLong("ru_asr_audio_ms", -1L)).append('\n')
+            append("Russian ASR inference ms: ")
+                .append(diagnostics.savedLong("ru_asr_inference_ms", -1L)).append('\n')
+            val ruRtf = diagnostics.savedDouble("ru_asr_rtf", -1.0)
+            append("Russian ASR RTF: ")
+                .append(if (ruRtf >= 0.0) "%.3f".format(Locale.US, ruRtf) else "not tested")
+                .append('\n')
+            append("sherpa-onnx Russian: ").append(if (russianAsrEngine.isLoaded()) "loaded" else "not loaded").append('\n')
             append("Current ASR stage: ").append(diagnostics.currentStage()).append('\n')
             append("Previous unexpected exit: ").append(diagnostics.previousInterruption()).append('\n')
             append("Last Java/Kotlin exception: ").append(diagnostics.lastException()).append('\n')
@@ -945,6 +980,16 @@ class MainActivity : Activity() {
             if (modelDir.exists()) {
                 modelDir.walkTopDown().filter { it.isFile }.forEach {
                     append("Model file: ").append(it.name).append(" / ").append(it.length()).append(" bytes\n")
+                }
+            }
+            val ruModelDir = russianAsrEngine.modelDirectory(this@MainActivity)
+            append("Russian model directory exists: ").append(ruModelDir.exists()).append('\n')
+            append("Russian model files total: ")
+                .append(russianAsrEngine.modelDiskBytes(this@MainActivity)).append(" bytes\n")
+            if (ruModelDir.exists()) {
+                ruModelDir.walkTopDown().filter { it.isFile }.forEach {
+                    append("Russian model file: ").append(it.name).append(" / ")
+                        .append(it.length()).append(" bytes\n")
                 }
             }
             append("App data free: ").append(filesDir.usableSpace / (1024 * 1024)).append(" MiB\n")
@@ -1022,7 +1067,10 @@ class MainActivity : Activity() {
     private fun shareReport() {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "Nyx Translator 0.3.0 diagnostics")
+            putExtra(
+                Intent.EXTRA_SUBJECT,
+                "Nyx Translator " + packageManager.getPackageInfo(packageName, 0).versionName + " diagnostics"
+            )
             putExtra(Intent.EXTRA_TEXT, fullDiagnosticText())
         }
         startActivity(Intent.createChooser(intent, "Отправить диагностику"))
@@ -1101,10 +1149,16 @@ class MainActivity : Activity() {
                         val modelDir = russianAsrEngine.modelDirectory(this)
                         val removed = if (modelDir.exists()) modelDir.deleteRecursively() else true
                         diagnostics.save("ru_asr_load_result", "Модель удалена пользователем")
+                        diagnostics.saveLong("ru_asr_load_ms", -1L)
+                        diagnostics.save("ru_asr_run_result", "Русский ASR ещё не проверялся")
+                        diagnostics.saveLong("ru_asr_audio_ms", -1L)
+                        diagnostics.saveLong("ru_asr_inference_ms", -1L)
+                        diagnostics.saveDouble("ru_asr_rtf", -1.0)
                         diagnostics.stage("ru_asr_cleanup_completed")
                         diagnostics.event("RU_MODEL_CLEANUP removed=" + removed)
                         mainHandler.post {
                             russianAsrInfoView.text = "Русская ASR-модель удалена"
+                            russianAsrResultView.text = "Русский ASR ещё не проверялся"
                             setStatus(
                                 if (removed) "Файлы русской модели удалены"
                                 else "Не все файлы русской модели удалось удалить"
