@@ -21,9 +21,6 @@ android {
         buildConfigField("String", "MODEL_MANIFEST_URL", "\" \"")
     }
 
-    buildFeatures {
-        buildConfig = true
-    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
