@@ -17,8 +17,8 @@ android {
         applicationId = "com.nyx.offlinevoice"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.3.1"
+        versionCode = 5
+        versionName = "0.4.0"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -47,4 +47,5 @@ android {
 
 dependencies {
     implementation(files("libs/sherpa-onnx-2.0.3.aar"))
+    implementation("com.google.mlkit:translate:17.0.3")
 }
