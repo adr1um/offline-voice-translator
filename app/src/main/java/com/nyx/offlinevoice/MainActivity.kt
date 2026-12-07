@@ -563,9 +563,9 @@ class MainActivity : Activity() {
             append("Current ASR stage: ").append(diagnostics.currentStage()).append('\n')
             append("Previous unexpected exit: ").append(diagnostics.previousInterruption()).append('\n')
             append("Last Java/Kotlin exception: ").append(diagnostics.lastException()).append('\n')
-            val modelDir = asrEngine.modelDirectory(this)
+            val modelDir = asrEngine.modelDirectory(this@MainActivity)
             append("Model directory exists: ").append(modelDir.exists()).append('\n')
-            append("Model files total: ").append(asrEngine.modelDiskBytes(this)).append(" bytes\n")
+            append("Model files total: ").append(asrEngine.modelDiskBytes(this@MainActivity)).append(" bytes\n")
             if (modelDir.exists()) {
                 modelDir.walkTopDown().filter { it.isFile }.forEach {
                     append("Model file: ").append(it.name).append(" / ").append(it.length()).append(" bytes\n")
