@@ -45,6 +45,24 @@ jobs:
           path: ~/.android/debug.keystore
           key: nyx-android-debug-keystore-v1
 
+      - name: Restore signing key from latest private release if cache missed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ -f "$HOME/.android/debug.keystore" ]; then
+            echo "Signing key restored from Actions cache."
+            exit 0
+          fi
+          latest_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select(any(.assets[]?; .name == "nyx-android-debug.keystore"))][0].tag_name // ""')"
+          if [ -n "$latest_tag" ]; then
+            echo "Restoring signing key from private release $latest_tag"
+            gh release download "$latest_tag" --repo "$GITHUB_REPOSITORY" \
+              --pattern "nyx-android-debug.keystore" --dir "$HOME/.android"
+          else
+            echo "No archived signing key found; a new development key will be generated."
+          fi
+
       - name: Ensure debug signing key exists
         run: |
           mkdir -p "$HOME/.android"
@@ -95,23 +113,139 @@ jobs:
             --output app/src/main/assets/ru-asr-manifest.json \
             --revision 641de8d
 
+      - name: Download and fingerprint English Zipformer BPE
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/nyx-en-asr-model app/src/main/assets
+          MODEL_ID="csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26"
+          REVISION="672fbf1b30579d6585301139bb363f42a0ad4a24"
+          MODEL_BASE="https://huggingface.co/$MODEL_ID/resolve/$REVISION"
+          curl -fL --retry 3 "$MODEL_BASE/encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx" -o /tmp/nyx-en-asr-model/encoder.int8.onnx
+          curl -fL --retry 3 "$MODEL_BASE/decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx" -o /tmp/nyx-en-asr-model/decoder.int8.onnx
+          curl -fL --retry 3 "$MODEL_BASE/joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx" -o /tmp/nyx-en-asr-model/joiner.int8.onnx
+          curl -fL --retry 3 "$MODEL_BASE/tokens.txt" -o /tmp/nyx-en-asr-model/tokens.txt
+          curl -fL --retry 3 "$MODEL_BASE/bpe.model" -o /tmp/nyx-en-asr-model/bpe.model
+          python3 scripts/create_model_manifest.py \
+            --model-dir /tmp/nyx-en-asr-model \
+            --output app/src/main/assets/en-asr-manifest.json \
+            --model-id "$MODEL_ID" \
+            --revision "$REVISION" \
+            --base-url "$MODEL_BASE" \
+            --language en-US \
+            --sample-rate 16000 \
+            --file "encoder.int8.onnx=encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx" \
+            --file "decoder.int8.onnx=decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx" \
+            --file "joiner.int8.onnx=joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx" \
+            --file tokens.txt \
+            --file bpe.model
+
+      - name: Download and fingerprint Silero VAD
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/nyx-vad-model app/src/main/assets
+          MODEL_BASE="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models"
+          curl -fL --retry 3 "$MODEL_BASE/silero_vad.onnx" -o /tmp/nyx-vad-model/silero_vad.onnx
+          python3 scripts/create_model_manifest.py \
+            --model-dir /tmp/nyx-vad-model \
+            --output app/src/main/assets/vad-manifest.json \
+            --model-id "k2-fsa/sherpa-onnx-silero-vad" \
+            --revision "asr-models" \
+            --base-url "$MODEL_BASE" \
+            --language multilingual \
+            --sample-rate 16000 \
+            --file silero_vad.onnx
+
+      - name: Download and fingerprint Supertonic 3 INT8
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/nyx-supertonic-model app/src/main/assets
+          MODEL_ID="csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11"
+          REVISION="cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4"
+          MODEL_BASE="https://huggingface.co/$MODEL_ID/resolve/$REVISION"
+          for file in duration_predictor.int8.onnx text_encoder.int8.onnx vector_estimator.int8.onnx vocoder.int8.onnx tts.json unicode_indexer.bin voice.bin; do
+            curl -fL --retry 3 "$MODEL_BASE/$file" -o "/tmp/nyx-supertonic-model/$file"
+          done
+          curl -fL --retry 3 "$MODEL_BASE/README.md" -o app/src/main/assets/supertonic-model-README.md
+          curl -fL --retry 3 "$MODEL_BASE/LICENSE" -o app/src/main/assets/supertonic-model-LICENSE
+          python3 scripts/create_model_manifest.py \
+            --model-dir /tmp/nyx-supertonic-model \
+            --output app/src/main/assets/supertonic-manifest.json \
+            --model-id "$MODEL_ID" \
+            --revision "$REVISION" \
+            --base-url "$MODEL_BASE" \
+            --language ru,en,es \
+            --file duration_predictor.int8.onnx \
+            --file text_encoder.int8.onnx \
+            --file vector_estimator.int8.onnx \
+            --file vocoder.int8.onnx \
+            --file tts.json \
+            --file unicode_indexer.bin \
+            --file voice.bin
+
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug --stacktrace
 
-      - name: Upload APK artifact
+      - name: Verify package and signing identity
+        id: apk_identity
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          PACKAGE="$("$AAPT" dump badging "$APK" | sed -n "s/^package: name='\\([^']*\\)'.*/\\1/p")"
+          VERSION_CODE="$("$AAPT" dump badging "$APK" | sed -n "s/^package:.*versionCode='\\([^']*\\)'.*/\\1/p")"
+          VERSION_NAME="$("$AAPT" dump badging "$APK" | sed -n "s/^package:.*versionName='\\([^']*\\)'.*/\\1/p")"
+          CERT_SHA256="$("$APKSIGNER" verify --print-certs "$APK" | awk '/Signer #1 certificate SHA-256 digest/ {print $NF; exit}')"
+          test -n "$PACKAGE"
+          test -n "$VERSION_CODE"
+          test -n "$CERT_SHA256"
+          cp "$APK" nyx-translator-update.apk
+          {
+            echo "## Install/update identity"
+            echo "- Package: `$PACKAGE`"
+            echo "- Version: `$VERSION_NAME`"
+            echo "- versionCode: `$VERSION_CODE`"
+            echo "- Signing certificate SHA-256: `$CERT_SHA256`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat > nyx-update-info.txt <<EOF
+          Nyx Translator Android update
+          Package: $PACKAGE
+          Version: $VERSION_NAME
+          versionCode: $VERSION_CODE
+          Signing certificate SHA-256: $CERT_SHA256
+
+          Install this APK directly over the previous Nyx Translator build.
+          Do not uninstall the previous version unless Android reports a signing-certificate mismatch.
+          The app package and development signing key are kept stable between releases.
+          EOF
+          echo "package=$PACKAGE" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "certificate_sha256=$CERT_SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare private signing-key backup for future builds
+        run: |
+          cp "$HOME/.android/debug.keystore" nyx-android-debug.keystore
+
+      - name: Upload installable update artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nyx-translator-debug-${{ github.run_number }}
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: nyx-translator-update-${{ github.run_number }}
+          path: |
+            nyx-translator-update.apk
+            nyx-update-info.txt
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish benchmark prerelease
+      - name: Publish update release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: benchmark-${{ github.run_number }}
-          name: Nyx Translator 0.5.1 · Russian ASR diagnostics
+          name: Nyx Translator 0.6.0 · RU/ES/EN + VAD + offline neural TTS
           prerelease: true
           generate_release_notes: true
-          files: app/build/outputs/apk/debug/app-debug.apk
+          fail_on_unmatched_files: true
+          files: |
+            nyx-translator-update.apk
+            nyx-update-info.txt
+            nyx-android-debug.keystore
