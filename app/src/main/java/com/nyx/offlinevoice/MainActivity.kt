@@ -26,6 +26,7 @@ import android.speech.tts.UtteranceProgressListener
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -65,6 +66,7 @@ class MainActivity : Activity() {
     private var lastTranslatedText = ""
     private lateinit var directionView: TextView
     private lateinit var languagePairButton: Button
+    private lateinit var continuousModeCheckBox: CheckBox
     private lateinit var sourceLabelView: TextView
     private lateinit var inputView: EditText
     private lateinit var outputView: TextView
@@ -101,6 +103,8 @@ class MainActivity : Activity() {
         if (lastTranslatedText.isNotBlank()) outputView.text = lastTranslatedText
         currentLanguagePair = diagnostics.saved("language_pair", "ru-es")
             .takeIf { it == "ru-es" || it == "ru-en" } ?: "ru-es"
+        continuousModeCheckBox.isChecked =
+            diagnostics.saved("continuous_listening", "false").toBoolean()
         updateDirectionUi()
         val storedModelBytes = asrEngine.modelDiskBytes(this)
         if (storedModelBytes > 0L) {
@@ -185,8 +189,23 @@ class MainActivity : Activity() {
 
         root.addView(actionButton("Подготовить офлайн-перевод (загрузить языковые пакеты)", ::prepareTranslation))
         root.addView(actionButton("Перевести и озвучить", ::translateAndSpeak))
-        voiceInputButton = actionButton("Сказать по-русски и перевести", ::startVoiceTranslation)
+        voiceInputButton = actionButton("Говорить на выбранном языке", ::startVoiceTranslation)
         root.addView(voiceInputButton)
+        continuousModeCheckBox = CheckBox(this).apply {
+            text = "Hands-free: автоматически слушать следующую реплику"
+            setTextColor(Color.rgb(190, 202, 218))
+            textSize = 14f
+            isChecked = diagnostics.saved("continuous_listening", "false").toBoolean()
+            setOnCheckedChangeListener { _, checked ->
+                diagnostics.save("continuous_listening", checked.toString())
+                setStatus(if (checked) {
+                    "Hands-free включён. Следующая реплика начнёт записываться автоматически."
+                } else {
+                    "Hands-free выключен."
+                })
+            }
+        }
+        root.addView(continuousModeCheckBox)
 
         section(root, "Перевод")
         outputView = panelText("Здесь появится перевод")
@@ -498,7 +517,10 @@ class MainActivity : Activity() {
                     mainHandler.post { setStatus("Озвучивание локальным голосом es-AR") }
                 }
                 override fun onDone(id: String?) {
-                    mainHandler.post { setStatus("Готово. Перевод озвучен локально.") }
+                    mainHandler.post {
+                        setStatus("Готово. Перевод озвучен локально.")
+                        continueHandsFreeConversation()
+                    }
                 }
                 override fun onError(id: String?) {
                     mainHandler.post { setStatus("Системный es-AR TTS завершился ошибкой") }
@@ -532,6 +554,7 @@ class MainActivity : Activity() {
                     neuralTtsInfoView.text = "Supertonic 3 загружен. Последняя озвучка: " + elapsed + " мс."
                     setStatus("Готово. Перевод озвучен локально.")
                     refreshReport()
+                    continueHandsFreeConversation()
                 }
             } catch (error: Throwable) {
                 diagnostics.recordFailure("SUPERTONIC_TTS", error)
@@ -541,6 +564,25 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    private fun continueHandsFreeConversation() {
+        if (!::continuousModeCheckBox.isInitialized ||
+            !continuousModeCheckBox.isChecked ||
+            isFinishing ||
+            isDestroyed ||
+            voiceCaptureActive
+        ) return
+        mainHandler.postDelayed({
+            if (::continuousModeCheckBox.isInitialized &&
+                continuousModeCheckBox.isChecked &&
+                !isFinishing &&
+                !isDestroyed &&
+                !voiceCaptureActive
+            ) {
+                startVoiceTranslation()
+            }
+        }, 350L)
     }
 
     private fun startVoiceTranslation() {
