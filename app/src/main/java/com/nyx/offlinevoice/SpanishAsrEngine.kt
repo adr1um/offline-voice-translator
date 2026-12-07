@@ -107,7 +107,8 @@ class SpanishAsrEngine {
                 numThreads = 4,
                 debug = false,
                 provider = "cpu",
-                modelType = "zipformer",
+                // Let sherpa inspect the ONNX metadata and select zipformer/zipformer2.
+                // This matches the model card's from_transducer example.
             ),
             enableEndpoint = false,
             decodingMethod = "greedy_search",
