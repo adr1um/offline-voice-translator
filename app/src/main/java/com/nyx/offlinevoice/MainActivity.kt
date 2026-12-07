@@ -737,6 +737,124 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun prepareVad(onReady: (() -> Unit)? = null) {
+        if (vadEngine.isLoaded()) {
+            onReady?.invoke()
+            return
+        }
+        vadInfoView.text = "Silero VAD: подготовка..."
+        diagnostics.stage("vad_load_requested")
+        worker.execute {
+            try {
+                val elapsed = vadEngine.load(this) { message ->
+                    mainHandler.post { vadInfoView.text = message }
+                }
+                diagnostics.saveLong("vad_load_ms", elapsed)
+                diagnostics.stage("vad_ready")
+                mainHandler.post {
+                    vadInfoView.text = "Silero VAD готов. Автоконец фразы: пауза 650 мс."
+                    setStatus("Автоматическое определение речи готово")
+                    onReady?.invoke()
+                    refreshReport()
+                }
+            } catch (error: Throwable) {
+                diagnostics.recordFailure("VAD_LOAD", error)
+                mainHandler.post {
+                    vadInfoView.text = "Ошибка VAD: " +
+                        (error.message ?: error.javaClass.simpleName)
+                    voiceCaptureActive = false
+                    updateDirectionUi()
+                    setStatus("Не удалось загрузить Silero VAD")
+                }
+            }
+        }
+    }
+
+    private fun prepareSupertonicTts(onReady: (() -> Unit)? = null) {
+        if (supertonicTtsEngine.isLoaded()) {
+            onReady?.invoke()
+            return
+        }
+        neuralTtsInfoView.text = "Supertonic 3: загрузка языковой модели..."
+        diagnostics.stage("supertonic_load_requested")
+        worker.execute {
+            try {
+                // Avoid keeping a speech recognizer and the larger TTS model in RAM together.
+                asrEngine.close()
+                russianAsrEngine.close()
+                englishAsrEngine.close()
+                val elapsed = supertonicTtsEngine.load(this) { message ->
+                    mainHandler.post { neuralTtsInfoView.text = message }
+                }
+                diagnostics.saveLong("supertonic_load_ms", elapsed)
+                diagnostics.saveLong("supertonic_model_bytes", supertonicTtsEngine.modelBytes())
+                diagnostics.stage("supertonic_ready")
+                mainHandler.post {
+                    neuralTtsInfoView.text = "Supertonic 3 готов. Офлайн RU / EN / ES."
+                    ttsResult = "Модель загружена за " + elapsed + " мс"
+                    ttsResultView.text = ttsResult
+                    setStatus("Автономная озвучка готова")
+                    onReady?.invoke()
+                    refreshReport()
+                }
+            } catch (error: Throwable) {
+                diagnostics.recordFailure("SUPERTONIC_LOAD", error)
+                mainHandler.post {
+                    neuralTtsInfoView.text = "Ошибка загрузки Supertonic: " +
+                        (error.message ?: error.javaClass.simpleName)
+                    setStatus("Не удалось загрузить нейроголос")
+                    refreshReport()
+                }
+            }
+        }
+    }
+
+    private fun prepareEnglishAsr(onReady: (() -> Unit)? = null) {
+        if (englishAsrEngine.isLoaded()) {
+            onReady?.invoke()
+            return
+        }
+        englishAsrInfoView.text = "English Zipformer: загрузка началась"
+        diagnostics.stage("en_asr_load_requested")
+        setStatus("Подготовка английской ASR-модели...")
+        worker.execute {
+            try {
+                asrEngine.close()
+                russianAsrEngine.close()
+                supertonicTtsEngine.close()
+                val result = englishAsrEngine.load(
+                    this,
+                    onProgress = { message ->
+                        mainHandler.post { englishAsrInfoView.text = message }
+                    },
+                    onStage = { stage -> diagnostics.stage(stage) },
+                )
+                val summary = "Файлы: " +
+                    "%.1f".format(Locale.US, result.modelBytes / 1_048_576.0) +
+                    " MiB; recognizer: " + result.modelLoadMs + " мс"
+                diagnostics.save("en_asr_load_result", summary)
+                diagnostics.saveLong("en_asr_load_ms", result.modelLoadMs)
+                diagnostics.stage("en_asr_ready")
+                mainHandler.post {
+                    englishAsrInfoView.text = "English Zipformer готов\n" + summary
+                    setStatus("Английское распознавание готово офлайн")
+                    onReady?.invoke()
+                    refreshReport()
+                }
+            } catch (error: Throwable) {
+                diagnostics.recordFailure("EN_ASR_LOAD", error)
+                mainHandler.post {
+                    englishAsrInfoView.text = "Ошибка English ASR: " +
+                        (error.message ?: error.javaClass.simpleName)
+                    setStatus("Не удалось загрузить английскую модель")
+                    voiceCaptureActive = false
+                    updateDirectionUi()
+                    refreshReport()
+                }
+            }
+        }
+    }
+
     private fun prepareSpanishAsr(onReady: (() -> Unit)? = null) {
         if (asrEngine.isLoaded()) {
             setStatus("Rioplatense ASR уже загружен")
@@ -748,8 +866,10 @@ class MainActivity : Activity() {
         asrInfoView.text = "Модель: загрузка началась"
         worker.execute {
             try {
-                // Only one native recognizer is kept in memory at a time.
+                // Keep only one ASR model and no neural TTS resident during recognition.
                 russianAsrEngine.close()
+                englishAsrEngine.close()
+                supertonicTtsEngine.close()
                 var lastLoggedProgress = ""
                 val result = asrEngine.load(
                     context = this,
@@ -807,8 +927,10 @@ class MainActivity : Activity() {
         russianAsrInfoView.text = "Русская модель: загрузка началась"
         worker.execute {
             try {
-                // Keep only one native recognizer resident to limit peak RAM.
+                // Keep only one ASR model and no neural TTS resident during recognition.
                 asrEngine.close()
+                englishAsrEngine.close()
+                supertonicTtsEngine.close()
                 var lastLoggedProgress = ""
                 val result = russianAsrEngine.load(
                     context = this,
