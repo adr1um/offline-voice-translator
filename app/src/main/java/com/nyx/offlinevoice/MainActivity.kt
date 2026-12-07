@@ -24,7 +24,9 @@ import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -51,6 +53,15 @@ class MainActivity : Activity() {
     private var asrInferenceMs = -1L
     private var asrRtf = -1.0
     private val asrEngine = SpanishAsrEngine()
+    private val translationEngine = OfflineTranslationEngine()
+    private var sourceIsRussian = true
+    private var lastTranslatedText = ""
+    private lateinit var directionView: TextView
+    private lateinit var sourceLabelView: TextView
+    private lateinit var inputView: EditText
+    private lateinit var outputView: TextView
+    private lateinit var voiceInputButton: Button
+    private lateinit var debugContainer: LinearLayout
     private lateinit var diagnostics: DiagnosticsStore
     private var previousCrashNotice: String? = null
 
@@ -72,6 +83,10 @@ class MainActivity : Activity() {
         diagnostics.stage("activity_on_create")
         createScreen()
         initializeSystemTts()
+        inputView.setText(diagnostics.saved("last_source_text", ""))
+        lastTranslatedText = diagnostics.saved("last_translation", "")
+        if (lastTranslatedText.isNotBlank()) outputView.text = lastTranslatedText
+        updateDirectionUi()
         val storedModelBytes = asrEngine.modelDiskBytes(this)
         if (storedModelBytes > 0L) {
             asrInfoView.text = "Файлы модели уже на диске: " +
@@ -98,70 +113,96 @@ class MainActivity : Activity() {
         setContentView(scroll)
 
         root.addView(text("NYX TRANSLATOR", 13, Color.rgb(53, 208, 186), true))
-        root.addView(text("Device + ASR Diagnostics 0.3.0", 25, Color.WHITE, true).apply {
+        root.addView(text("Офлайн-переводчик RU ⇄ ES-AR", 24, Color.WHITE, true).apply {
             setPadding(0, dp(5), 0, dp(4))
         })
         root.addView(text(
-            "Проверка POCO M5 и первый локальный распознаватель аргентинского испанского. Модель загружается один раз, затем работает без интернета.",
+            "Речь или текст → перевод → голос. Текст и аудио обрабатываются на устройстве.",
             14, Color.rgb(190, 202, 218), false
         ))
 
         statusView = panelText("Статус: приложение запущено")
         root.addView(statusView)
 
-        section(root, "1. Устройство и память")
+        section(root, "Направление перевода")
+        directionView = panelText("")
+        root.addView(directionView)
+        root.addView(actionButton("Поменять направление", ::toggleDirection))
+
+        sourceLabelView = text("Исходный текст", 14, Color.rgb(190, 202, 218), true)
+        root.addView(sourceLabelView)
+        inputView = EditText(this).apply {
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.rgb(120, 139, 160))
+            hint = "Напиши фразу или вставь текст..."
+            textSize = 17f
+            minLines = 3
+            maxLines = 6
+            gravity = Gravity.TOP or Gravity.START
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setBackgroundColor(Color.rgb(24, 36, 53))
+        }
+        root.addView(inputView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) })
+
+        root.addView(actionButton("Подготовить офлайн-перевод (загрузить языковые пакеты)", ::prepareTranslation))
+        root.addView(actionButton("Перевести и озвучить", ::translateAndSpeak))
+        voiceInputButton = actionButton("Сказать по-испански и перевести", ::startSpanishVoiceTranslation)
+        root.addView(voiceInputButton)
+
+        section(root, "Перевод")
+        outputView = panelText("Здесь появится перевод")
+        root.addView(outputView)
+        root.addView(actionButton("Озвучить перевод ещё раз", ::speakCurrentTranslation))
+        root.addView(actionButton("Очистить поля", ::clearConversation))
+
+        root.addView(text(
+            "Первичная загрузка: языковые пакеты ML Kit (примерно 30 MB на язык) и ASR испанского (~37 MB). После установки моделей перевод и распознавание работают офлайн. Для аргентинского голоса пока используется установленный системный офлайн-голос; Piper Daniela добавим отдельно.",
+            12, Color.rgb(160, 176, 196), false
+        ).apply { setPadding(0, dp(12), 0, dp(4)) })
+
+        root.addView(actionButton("Управление хранилищем и диагностика", ::toggleDebugPanel))
+        debugContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        root.addView(debugContainer)
+
+        section(debugContainer, "Диагностика устройства")
         reportView = panelText("")
-        root.addView(reportView)
-        root.addView(actionButton("Обновить показатели памяти", ::refreshReport))
+        debugContainer.addView(reportView)
+        debugContainer.addView(actionButton("Обновить показатели памяти", ::refreshReport))
 
-        section(root, "2. Микрофон")
-        root.addView(text(
-            "Локальная запись PCM 16 кГц / mono. Аудио не сохраняется и не отправляется.",
-            13, Color.rgb(190, 202, 218), false
-        ))
-        root.addView(actionButton("Проверить микрофон (2,5 сек)", ::startMicrophoneTest))
-        micResultView = panelText("Результат: " + micResult)
-        root.addView(micResultView)
+        section(debugContainer, "Испанский ASR")
+        asrInfoView = panelText("Модель не загружена")
+        debugContainer.addView(asrInfoView)
+        debugContainer.addView(actionButton("Загрузить испанский ASR", { prepareSpanishAsr() }))
+        asrResultView = panelText("ASR ещё не проверялся")
+        debugContainer.addView(asrResultView)
+        micResultView = panelText("Микрофон ещё не проверялся")
+        debugContainer.addView(micResultView)
+        debugContainer.addView(actionButton("Удалить скачанную ASR-модель", ::confirmModelCleanup))
 
-        section(root, "3. Rioplatense ASR")
-        root.addView(panelText(
-            "Zipformer INT8 для аргентинского испанского, около 37 MB. Первый запуск скачивает четыре файла с Hugging Face и проверяет SHA-256. После этого распознавание работает локально."
-        ))
-        asrInfoView = panelText("Модель: не загружена")
-        root.addView(asrInfoView)
-        root.addView(actionButton("Загрузить ASR (скачать только при необходимости)", ::prepareSpanishAsr))
-        root.addView(actionButton("Удалить скачанную ASR-модель и временные файлы", ::confirmModelCleanup))
-        root.addView(text(
-            "Тестовая фраза: «Hola, ¿cómo andás? Necesito un turno para mañana». После нажатия говори около 5 секунд.",
-            13, Color.rgb(190, 202, 218), false
-        ))
-        root.addView(actionButton("Записать 5 секунд и распознать", ::startAsrTest))
-        asrResultView = panelText("Результат: " + asrRunResult)
-        root.addView(asrResultView)
+        section(debugContainer, "Системный синтез речи")
+        ttsInfoView = panelText("Проверка Android TTS...")
+        debugContainer.addView(ttsInfoView)
+        ttsResultView = panelText(ttsResult)
+        debugContainer.addView(ttsResultView)
+        debugContainer.addView(actionButton("Озвучить тестовую фразу", ::runTtsTest))
 
-        section(root, "4. Синтез речи")
-        ttsInfoView = panelText("Проверяем установленный Android TTS...")
-        root.addView(ttsInfoView)
-        root.addView(actionButton("Озвучить тестовую фразу (локальный испанский)", ::runTtsTest))
-        ttsResultView = panelText("Результат: " + ttsResult)
-        root.addView(ttsResultView)
+        section(debugContainer, "Модели перевода")
+        debugContainer.addView(actionButton("Удалить языковые пакеты RU и ES (освободить место)", ::confirmTranslationCleanup))
 
-        section(root, "5. CPU")
-        root.addView(text(
-            "Простой целочисленный microbenchmark для сравнения сборок. Это не тест скорости нейросети.",
-            13, Color.rgb(190, 202, 218), false
-        ))
-        root.addView(actionButton("Запустить CPU-тест", ::runCpuTest))
-        cpuResultView = panelText("Результат: " + cpuResult)
-        root.addView(cpuResultView)
-
-        section(root, "6. Отчёт")
-        root.addView(text(
-            "Отчёт автоматически сохраняет этапы работы и переживает перезапуск приложения. В нём нет аудиозаписей.",
-            13, Color.rgb(190, 202, 218), false
-        ))
-        root.addView(actionButton("Поделиться полной диагностикой", ::shareReport))
-        root.addView(actionButton("Скопировать диагностику", ::copyReport))
+        section(debugContainer, "Полный диагностический отчёт")
+        cpuResultView = panelText("CPU benchmark больше не требуется для обычной работы")
+        debugContainer.addView(cpuResultView)
+        debugContainer.addView(actionButton("Поделиться полной диагностикой", ::shareReport))
+        debugContainer.addView(actionButton("Скопировать диагностику", ::copyReport))
 
         root.addView(text(
             "NYX • OFFLINE FIRST • NO CLOUD AUDIO",
@@ -274,9 +315,217 @@ class MainActivity : Activity() {
         refreshReport()
     }
 
-    private fun prepareSpanishAsr() {
+    private fun toggleDirection() {
+        sourceIsRussian = !sourceIsRussian
+        updateDirectionUi()
+        outputView.text = "Перевод появится здесь"
+        lastTranslatedText = ""
+        setStatus(if (sourceIsRussian) {
+            "Направление: русский → аргентинский испанский. Вводи текст вручную."
+        } else {
+            "Направление: аргентинский испанский → русский. Можно говорить в микрофон."
+        })
+    }
+
+    private fun updateDirectionUi() {
+        if (!::directionView.isInitialized) return
+        val source = if (sourceIsRussian) "Русский" else "Español (Argentina)"
+        val target = if (sourceIsRussian) "Español (Argentina)" else "Русский"
+        directionView.text = "$source  →  $target"
+        sourceLabelView.text = "Исходный текст ($source)"
+        voiceInputButton.text = if (sourceIsRussian) {
+            "Русское распознавание добавляется следующим этапом"
+        } else {
+            "Сказать по-испански и перевести на русский"
+        }
+        voiceInputButton.isEnabled = !sourceIsRussian
+    }
+
+    private fun toggleDebugPanel() {
+        if (!::debugContainer.isInitialized) return
+        debugContainer.visibility =
+            if (debugContainer.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        if (debugContainer.visibility == View.VISIBLE) refreshReport()
+    }
+
+    private fun clearConversation() {
+        inputView.setText("")
+        outputView.text = "Здесь появится перевод"
+        lastTranslatedText = ""
+        diagnostics.save("last_source_text", "")
+        diagnostics.save("last_translation", "")
+        setStatus("Поля очищены")
+    }
+
+    private fun sourceLanguageCode(): String = if (sourceIsRussian) "ru" else "es"
+    private fun targetLanguageCode(): String = if (sourceIsRussian) "es" else "ru"
+
+    private fun prepareTranslation() {
+        val source = sourceLanguageCode()
+        val target = targetLanguageCode()
+        setStatus("Проверка и загрузка офлайн-пакетов перевода...")
+        translationEngine.prepare(source, target)
+            .addOnSuccessListener {
+                setStatus("Пакеты перевода готовы. Теперь можно переводить без интернета.")
+                diagnostics.event("TRANSLATION_MODELS_READY $source-$target")
+            }
+            .addOnFailureListener { error ->
+                diagnostics.recordFailure("TRANSLATION_MODEL_DOWNLOAD", error)
+                setStatus("Не удалось подготовить перевод: " + (error.message ?: error.javaClass.simpleName))
+            }
+    }
+
+    private fun translateAndSpeak() {
+        val original = inputView.text?.toString()?.trim().orEmpty()
+        if (original.isBlank()) {
+            setStatus("Сначала введи текст или надиктуй фразу")
+            return
+        }
+        val source = sourceLanguageCode()
+        val target = targetLanguageCode()
+        diagnostics.save("last_source_text", original)
+        setStatus("Подготовка локального перевода...")
+        translationEngine.prepare(source, target)
+            .addOnSuccessListener {
+                setStatus("Перевод выполняется на устройстве...")
+                translationEngine.translate(original)
+                    .addOnSuccessListener { translated ->
+                        lastTranslatedText = translated
+                        outputView.text = translated
+                        diagnostics.save("last_translation", translated)
+                        diagnostics.event("TRANSLATED $source-$target chars=" + original.length)
+                        setStatus("Переведено локально")
+                        speakTranslatedText(translated, target)
+                    }
+                    .addOnFailureListener { error ->
+                        diagnostics.recordFailure("TRANSLATION", error)
+                        setStatus("Ошибка перевода: " + (error.message ?: error.javaClass.simpleName))
+                    }
+            }
+            .addOnFailureListener { error ->
+                diagnostics.recordFailure("TRANSLATION_MODEL_DOWNLOAD", error)
+                setStatus("Не удалось подготовить языковые пакеты: " + (error.message ?: error.javaClass.simpleName))
+            }
+    }
+
+    private fun speakCurrentTranslation() {
+        if (lastTranslatedText.isBlank()) {
+            setStatus("Сначала сделай перевод")
+            return
+        }
+        speakTranslatedText(lastTranslatedText, targetLanguageCode())
+    }
+
+    private fun speakTranslatedText(value: String, languageCode: String) {
+        val engine = tts
+        if (engine == null) {
+            setStatus("Системный синтез речи ещё запускается")
+            return
+        }
+        val localVoice = engine.voices.orEmpty().firstOrNull {
+            it.locale.language.equals(languageCode, true) &&
+                !it.isNetworkConnectionRequired &&
+                (languageCode != "es" || it.locale.country.equals("AR", true))
+        } ?: engine.voices.orEmpty().firstOrNull {
+            it.locale.language.equals(languageCode, true) && !it.isNetworkConnectionRequired
+        }
+
+        if (localVoice == null) {
+            val languageName = if (languageCode == "ru") "русский" else "испанский"
+            setStatus("Перевод готов, но офлайн-голос $languageName не установлен. Текст можно скопировать.")
+            return
+        }
+
+        engine.voice = localVoice
+        selectedVoiceDescription = localVoice.locale.toLanguageTag() + " / " +
+            localVoice.name + " / offline=true"
+        diagnostics.save("tts_voice", selectedVoiceDescription)
+        val utteranceId = "nyx-translation-" + SystemClock.elapsedRealtime()
+        engine.setSpeechRate(0.96f)
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) {
+                mainHandler.post { setStatus("Озвучивание: " + localVoice.locale.toLanguageTag()) }
+            }
+            override fun onDone(id: String?) {
+                mainHandler.post { setStatus("Готово. Перевод озвучен локально.") }
+            }
+            override fun onError(id: String?) {
+                mainHandler.post { setStatus("Не удалось озвучить перевод") }
+            }
+        })
+        val result = engine.speak(value, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        if (result == TextToSpeech.ERROR) setStatus("Системный TTS вернул ошибку")
+    }
+
+    private fun startSpanishVoiceTranslation() {
+        if (sourceIsRussian) {
+            setStatus("Переключи направление на испанский → русский для голосового ввода")
+            return
+        }
+        if (!hasMicrophonePermission()) {
+            requestMicrophonePermission()
+            return
+        }
+        val continueCapture = {
+            setStatus("Говори по-аргентински. Записываю 5 секунд...")
+            worker.execute {
+                try {
+                    val pcm = capturePcm(5_000)
+                    micResult = describePcmSignal(pcm, "Conversation capture")
+                    diagnostics.save("mic_result", micResult)
+                    val result = asrEngine.transcribe(pcm)
+                    diagnostics.save("asr_run_result", result.text)
+                    diagnostics.event("VOICE_SOURCE es-AR text_chars=" + result.text.length)
+                    mainHandler.post {
+                        if (result.text.isBlank()) {
+                            setStatus("Речь не распознана. Попробуй говорить чуть медленнее.")
+                        } else {
+                            inputView.setText(result.text)
+                            translateAndSpeak()
+                        }
+                    }
+                } catch (error: Throwable) {
+                    diagnostics.recordFailure("SPANISH_VOICE_TRANSLATION", error)
+                    mainHandler.post {
+                        setStatus("Ошибка голосового перевода: " + (error.message ?: error.javaClass.simpleName))
+                    }
+                }
+            }
+        }
+        if (asrEngine.isLoaded()) {
+            continueCapture()
+        } else {
+            prepareSpanishAsr(continueCapture)
+        }
+    }
+
+    private fun confirmTranslationCleanup() {
+        AlertDialog.Builder(this)
+            .setTitle("Удалить языковые пакеты перевода?")
+            .setMessage(
+                "Будут удалены скачанные модели русского и испанского языков ML Kit. " +
+                    "ASR-модель испанского останется. Для повторного перевода потребуется скачать языковые пакеты снова."
+            )
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Удалить") { _, _ ->
+                setStatus("Удаление языковых пакетов...")
+                translationEngine.deleteRussianSpanishModels()
+                    .addOnSuccessListener {
+                        setStatus("Языковые пакеты перевода удалены. Модель ASR не затронута.")
+                        diagnostics.event("TRANSLATION_MODELS_DELETED")
+                    }
+                    .addOnFailureListener { error ->
+                        diagnostics.recordFailure("TRANSLATION_MODEL_DELETE", error)
+                        setStatus("Ошибка очистки языковых пакетов: " + (error.message ?: error.javaClass.simpleName))
+                    }
+            }
+            .show()
+    }
+
+    private fun prepareSpanishAsr(onReady: (() -> Unit)? = null) {
         if (asrEngine.isLoaded()) {
             setStatus("Rioplatense ASR уже загружен")
+            onReady?.invoke()
             return
         }
         diagnostics.stage("asr_load_requested")
@@ -312,6 +561,7 @@ class MainActivity : Activity() {
                     asrInfoView.text = "Модель готова\n" + asrLoadResult
                     setStatus("Rioplatense ASR загружен и готов к офлайн-распознаванию")
                     refreshReport()
+                    onReady?.invoke()
                 }
             } catch (error: Throwable) {
                 diagnostics.recordFailure("ASR_LOAD", error)
@@ -829,6 +1079,7 @@ class MainActivity : Activity() {
         diagnostics.endSession()
         tts?.stop()
         tts?.shutdown()
+        translationEngine.close()
         asrEngine.close()
         worker.shutdownNow()
         super.onDestroy()
