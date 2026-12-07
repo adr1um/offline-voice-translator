@@ -1,90 +1,116 @@
 # Nyx Translator
 
-Офлайн-first голосовой переводчик для Android. Основная целевая платформа: Xiaomi POCO M5 / Helio G99, ARM64.
+Полностью локальный голосовой переводчик для Android. Целевое устройство: Xiaomi POCO M5 (вариант с 6 ГБ RAM), MediaTek Helio G99, ARM64.
 
-## Текущая версия: 0.5.0
+## Текущая версия: 0.6.0
 
-- Два направления: русский → испанский и аргентинский испанский → русский.
-- Голосовой ввод на обоих языках: запись 5 секунд, локальное распознавание, перевод и озвучивание.
-- Аргентинский ASR: streaming Zipformer INT8, специально обученный на Rioplatense Spanish.
-- Русский ASR: Offline Zipformer INT8 через sherpa-onnx.
-- Перевод текста: ML Kit on-device, модели языков скачиваются по запросу.
-- Системный TTS выбирает установленный офлайн-голос целевого языка. Точный es-AR не гарантирован; Piper Daniela пока в планах.
-- Управление моделями раздельное: русская ASR, испанская ASR и языковые пакеты перевода можно удалять независимо.
-- Записанное аудио не отправляется в сеть.
+Поддерживаются две языковые пары:
+- Русский ↔ аргентинский испанский (Rioplatense / es-AR)
+- Русский ↔ английский
+
+Возможности:
+- Локальное распознавание русской речи: Zipformer INT8, sherpa-onnx.
+- Локальное потоковое распознавание Rioplatense Spanish: Zipformer INT8, sherpa-onnx.
+- Локальное потоковое распознавание английской речи: Zipformer BPE INT8, sherpa-onnx.
+- Автоматическое выделение конца реплики через Silero VAD. Запись прекращается после паузы; максимальная длительность одной реплики ограничена 15 секундами. Можно остановить запись той же кнопкой.
+- Опциональный hands-free режим: после озвучивания перевода приложение автоматически начинает слушать следующую реплику на том же языке. Направление между репликами меняется вручную.
+- Перевод текста на устройстве через ML Kit Translate. Пакеты для русского, испанского и английского скачиваются при первой подготовке.
+- Автономная нейронная озвучка RU / EN / ES через Supertonic 3 INT8.
+- Если установлен настоящий локальный системный голос es-AR, он используется вместо Supertonic для испанского.
+- Раздельная загрузка и удаление ASR, VAD, TTS и языковых пакетов.
+- Проверка SHA-256 всех скачиваемых файлов моделей.
+- Подробная диагностика RAM, PSS, теплового статуса, времени загрузки и инференса, RTF, package ID, versionCode и отпечатка сертификата APK.
+
+Аудио и распознанные фразы не отправляются на сервер. После первичной загрузки всех требуемых языковых пакетов и моделей приложение может работать без интернета.
+
+## Первое использование
+
+1. Установи APK nyx-translator-update.apk.
+2. Открой приложение и выбери языковую пару RU ↔ ES-AR или RU ↔ EN.
+3. Разреши доступ к микрофону.
+4. Нажми кнопку голосового ввода. При первом использовании приложение загрузит необходимые ASR- и VAD-модели. Подожди, пока появится сообщение о начале записи, затем говори.
+5. Пауза завершает реплику. Для принудительной остановки нажми ту же кнопку ещё раз.
+6. Перевод и голосовой ответ выполняются после распознавания. Для автономной озвучки Supertonic 3 загружается при первом переводе, если нет подходящего локального es-AR системного голоса.
+7. Для продолжения разговора без повторного нажатия микрофона включи флажок «Hands-free».
+
+Для первого запуска рекомендуется Wi-Fi и свободное место под модели. Основные ориентировочные размеры: Rioplatense ASR около 37 MiB, русский ASR около 74 MiB, английская ASR модель около 73 MiB, Supertonic 3 около 145 MiB, Silero VAD около нескольких MiB. ML Kit загружает языковые пакеты отдельно.
+
+Панель «Управление хранилищем и диагностика» содержит отдельные кнопки загрузки/удаления моделей и полный диагностический отчёт.
 
 ## Модели
 
-### Аргентинский ASR
+### Аргентинское распознавание речи
+- Репозиторий: surus-ai/zipformer-30m-es-rioplatense-streaming
+- Revision: 6a6d7bf
+- Формат: INT8 ONNX
+- Runtime: sherpa-onnx 2.0.3 OnlineRecognizer
+- Специализация: Rioplatense Spanish
 
-- Model: `surus-ai/zipformer-30m-es-rioplatense-streaming`
-- Revision: `6a6d7bf`
-- Quantization: INT8
-- Approximate download: 37 MB
-- Language: Rioplatense Spanish (`es-AR`)
+### Русское распознавание речи
+- Репозиторий: csukuangfj/sherpa-onnx-zipformer-ru-int8-2025-04-20
+- Revision: 641de8d
+- Формат: INT8 encoder/joiner, decoder и tokens
+- Runtime: sherpa-onnx 2.0.3 OfflineRecognizer
+
+### Английское распознавание речи
+- Репозиторий: csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26
+- Revision: 672fbf1b30579d6585301139bb363f42a0ad4a24
+- Формат: INT8 ONNX + BPE vocabulary
 - Runtime: sherpa-onnx 2.0.3 OnlineRecognizer
 
-### Русский ASR
+### Voice activity detection
+- Silero VAD из официального набора моделей sherpa-onnx.
+- Частота дискретизации: 16 kHz, mono.
+- Порог: 0.45.
+- Минимальная пауза: 650 ms.
+- Максимальная длина речи одной реплики: 15 секунд.
 
-- Model: `csukuangfj/sherpa-onnx-zipformer-ru-int8-2025-04-20`
-- Revision pinned in CI: `641de8d`
-- Files: INT8 encoder and joiner, FP32 decoder, tokens
-- Approximate download: 74 MB
-- Language: Russian (`ru-RU`)
-- Runtime: sherpa-onnx 2.0.3 OfflineRecognizer
-- Upstream source: `alphacep/vosk-model-ru`, whose model card lists Apache-2.0.
+### Нейросинтез речи
+- Supertonic 3 INT8, sherpa-onnx.
+- Языки: русский (ru), английский (en), испанский (es).
+- CPU-only, 2 потока.
+- Генерация и воспроизведение выполняются по предложениям.
+- Для испанского сначала проверяется наличие установленного локального системного голоса es-AR.
 
-Both ASR models are downloaded on demand into app-private storage. CI downloads the model files to calculate their SHA-256 values and embeds only a small manifest into the APK. Model weights are not bundled inside the APK.
+## Перевод: текущая граница качества
 
-### Translation
+Сейчас используется ML Kit Translate с локальными языковыми пакетами. Это позволяет реализовать автономный перевод всех трёх языков, но не гарантирует прямого перевода каждой языковой пары: для некоторых неанглийских пар система может использовать английский как промежуточный язык.
 
-ML Kit downloads language packs on first use. Once prepared, translation runs on-device. Russian and Spanish packs can be deleted from the app's storage/diagnostics panel.
+Это рабочая функциональная база, не финальная модель качества. Прямые RU ↔ ES-AR OPUS/Marian с адаптацией под аргентинский voseo, лексику и разговорные конструкции ещё не интегрированы. Это остаётся крупнейшей незакрытой задачей проекта.
 
-Current limitation: ML Kit may translate non-English language pairs through English as an intermediate language. This is a functional baseline, not the final translation-quality target. Direct RU↔ES Marian/OPUS models remain a future improvement.
+## Сборка и обновление APK
 
-## Voice workflow
+Сборка выполняется GitHub Actions, локальный Android Studio/ПК не требуется.
 
-The microphone button records a fixed five-second phrase. The selected ASR model transcribes locally. The resulting text is placed into the source field, translated, and passed to the local system TTS.
+- Application ID debug APK: com.nyx.offlinevoice.debug
+- versionCode увеличивается с каждым релизом.
+- Все последующие APK должны сохранять тот же package ID и signing certificate.
+- В релиз публикуется файл nyx-translator-update.apk, который устанавливается поверх предыдущего APK без удаления приложения.
+- В nyx-update-info.txt и диагностическом отчёте доступны package ID, versionCode и SHA-256 отпечаток сертификата.
+- Keystore сохраняется в Actions cache и дублируется в assets приватного GitHub Release, чтобы его можно было восстановить после очистки cache.
 
-Only one native ASR recognizer is kept loaded at a time to reduce peak memory. Switching direction may require reloading the other model from app-private files; it does not require downloading it again.
+Не удаляй старую версию перед обновлением. Если Android сообщает о несовпадении подписи, сначала сравни SHA-256 сертификата установленной и новой сборок. Удаление приложения уничтожает app-private данные и скачанные модели.
 
-The current capture is fixed-length and does not yet use VAD or continuous turn detection. The user should speak after the status changes to the recording prompt.
+Открой Actions → Android APK → последний успешный run или Releases и скачай именно nyx-translator-update.apk, а не ZIP с исходниками.
 
-## Build
+## Архитектура и приватность
 
-GitHub Actions:
+- Kotlin + Android SDK, minSdk 26.
+- ABI: arm64-v8a.
+- sherpa-onnx 2.0.3 предоставляет ASR, VAD и TTS; второй ONNX Runtime в APK не добавляется.
+- Веса скачиваются в app-private storage по HTTPS, проверяются по SHA-256 и не встраиваются в APK.
+- ML Kit языковые пакеты загружаются через Google Play services; перевод текста после подготовки выполняется on-device.
+- Микрофонное аудио и распознанные фразы не отправляются в облако.
+- Для первичной загрузки моделей нужен интернет. После подготовки пакетов ASR, перевод и TTS могут работать офлайн.
 
-1. Installs JDK 17, Gradle 8.13 and Android SDK 36.
-2. Downloads and SHA-256 verifies sherpa-onnx 2.0.3.
-3. Downloads the pinned Spanish and Russian ASR files and generates SHA-256 manifests.
-4. Builds an ARM64 debug APK.
-5. Uploads the APK as an Actions artifact and publishes a prerelease.
+## Пока не завершено
 
-Open **Actions → Android APK → latest successful run** or **Releases** to download the APK. A persistent debug keystore is cached in GitHub Actions so subsequent APKs can update the installed app without uninstalling it.
+- Прямой OPUS/Marian RU ↔ ES-AR, дообученный на Rioplatense/voseo. Сейчас используется ML Kit.
+- Частичный вывод ASR-текста во время самой речи. VAD автоматически выделяет законченную реплику, затем запускается распознавание; UI пока не показывает слова по мере произнесения.
+- Уличное шумоподавление fast-dpdfnet.
+- Полностью автоматическое переключение направления между двумя собеседниками по детекции голоса. Hands-free повторяет прослушивание текущего направления; направление меняется вручную.
+- Подстройка задержки, числа потоков и памяти по реальным замерам на Poco M5 6 GB.
 
-## Architecture and privacy
+## Лицензии
 
-- Kotlin + Android SDK; no local Android Studio installation is required.
-- APK target ABI: `arm64-v8a`.
-- sherpa-onnx provides both ASR runtimes; no separate ONNX Runtime is bundled.
-- Model files are stored in app-private storage and verified with SHA-256 before use.
-- Translation language packs are managed by ML Kit / Google Play services.
-- Microphone audio and recognized text are processed locally by the ASR and translation steps. No audio is uploaded.
-- Internet is required for first-time model and translation-pack downloads; after setup, the ASR and translation pipeline can run offline.
-
-## Roadmap
-
-1. Add offline Argentine Spanish TTS with Piper `es_AR-daniela`.
-2. Add Piper Russian TTS and voice selection.
-3. Replace ML Kit English-pivot translation with direct RU↔ES Marian/OPUS models and compare quality.
-4. Replace fixed five-second capture with speech endpoint detection and a continuous conversation flow.
-5. Improve phrase editing, history and one-tap replay.
-
-## Third-party components
-
-- sherpa-onnx 2.0.3: upstream license.
-- Spanish ASR model: Apache-2.0.
-- Russian ASR source model: Apache-2.0 according to the upstream Vosk model card.
-- ML Kit Translate: Google ML Kit SDK and downloaded language packs.
-
-The application source code does not yet declare a project-wide license.
+См. лицензии sherpa-onnx и выбранных моделей. Лицензии каждой модели должны сохраняться вместе с соответствующими весами. Для исходников приложения отдельная лицензия пока не назначена.
