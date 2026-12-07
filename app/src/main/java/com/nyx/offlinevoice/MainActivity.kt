@@ -95,7 +95,7 @@ class MainActivity : Activity() {
         section(root, "3. Синтез речи")
         ttsInfoView = panelText("Проверяем установленный Android TTS...")
         root.addView(ttsInfoView)
-        root.addView(actionButton("Озвучить тестовую фразу на es-AR", ::runTtsTest))
+        root.addView(actionButton("Озвучить тестовую фразу (локальный испанский)", ::runTtsTest))
         root.addView(panelText("Результат: " + ttsResult).also { ttsResultView = it })
 
         section(root, "4. CPU")
@@ -138,27 +138,34 @@ class MainActivity : Activity() {
     private fun initializeSystemTts() {
         tts = TextToSpeech(this) { result ->
             if (result == TextToSpeech.SUCCESS) {
-                ttsReady = true
                 val engine = tts
                 val voices = engine?.voices.orEmpty()
-                val argentine = voices.firstOrNull {
+                val localArgentine = voices.firstOrNull {
                     it.locale.language.equals("es", true) &&
-                        it.locale.country.equals("AR", true)
+                        it.locale.country.equals("AR", true) &&
+                        !it.isNetworkConnectionRequired
                 }
-                exactArgentineVoice = argentine != null
-                if (argentine != null) {
-                    engine?.voice = argentine
-                    selectedVoiceDescription = argentine.locale.toLanguageTag() +
-                        " / " + argentine.name +
-                        " / networkRequired=" + argentine.isNetworkConnectionRequired
+                val localSpanish = localArgentine ?: voices.firstOrNull {
+                    it.locale.language.equals("es", true) &&
+                        !it.isNetworkConnectionRequired
+                }
+                exactArgentineVoice = localArgentine != null
+                ttsReady = localSpanish != null
+                if (localSpanish != null) {
+                    engine?.voice = localSpanish
+                    selectedVoiceDescription = localSpanish.locale.toLanguageTag() +
+                        " / " + localSpanish.name +
+                        " / offline=true" +
+                        (if (localArgentine == null) " / fallback, not es-AR" else " / exact es-AR")
                 } else {
-                    val resultCode = engine?.setLanguage(Locale("es", "AR"))
-                    selectedVoiceDescription = "Точного голоса es-AR нет; setLanguage result=" + resultCode
+                    selectedVoiceDescription =
+                        "Офлайн-голос испанского не найден; тест отключён, сетевые голоса не используются"
+                    ttsResult = "Нет установленного офлайн-голоса испанского"
                 }
                 mainHandler.post {
                     ttsInfoView.text = "Движок: " + (engine?.defaultEngine ?: "неизвестен") +
                         "\nГолос: " + selectedVoiceDescription +
-                        "\nВажно: это системный TTS телефона, не Piper Daniela."
+                        "\nИспользуется только установленный офлайн-голос. Это не Piper Daniela."
                     refreshReport()
                 }
             } else {
