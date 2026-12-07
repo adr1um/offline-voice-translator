@@ -8,6 +8,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -21,13 +23,11 @@ import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.view.Gravity
-import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.graphics.Color
-import android.graphics.Typeface
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.log10
@@ -44,9 +44,21 @@ class MainActivity : Activity() {
     private var micResult = "Ещё не проверялся"
     private var cpuResult = "Ещё не проверялся"
     private var ttsResult = "Инициализация системного TTS..."
+    private var asrLoadResult = "Модель ещё не загружена"
+    private var asrRunResult = "ASR ещё не проверялся"
+    private var asrLoadMs = -1L
+    private var asrInferenceMs = -1L
+    private var asrRtf = -1.0
+    private val asrEngine = SpanishAsrEngine()
+
     private lateinit var reportView: TextView
     private lateinit var statusView: TextView
     private lateinit var ttsInfoView: TextView
+    private lateinit var micResultView: TextView
+    private lateinit var ttsResultView: TextView
+    private lateinit var cpuResultView: TextView
+    private lateinit var asrInfoView: TextView
+    private lateinit var asrResultView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,11 +80,11 @@ class MainActivity : Activity() {
         setContentView(scroll)
 
         root.addView(text("NYX TRANSLATOR", 13, Color.rgb(53, 208, 186), true))
-        root.addView(text("Device Benchmark 0.1.0", 27, Color.WHITE, true).apply {
+        root.addView(text("Device + ASR Benchmark 0.2.0", 25, Color.WHITE, true).apply {
             setPadding(0, dp(5), 0, dp(4))
         })
         root.addView(text(
-            "Диагностическая сборка для POCO M5. Сейчас проверяем железо, микрофон и системный TTS. Нейросетевые модели подключим после проверки базовой конфигурации.",
+            "Проверка POCO M5 и первый локальный распознаватель аргентинского испанского. Модель загружается один раз, затем работает без интернета.",
             14, Color.rgb(190, 202, 218), false
         ))
 
@@ -86,37 +98,47 @@ class MainActivity : Activity() {
 
         section(root, "2. Микрофон")
         root.addView(text(
-            "Запишем 2,5 секунды локального PCM-аудио 16 кГц / mono. Звук не сохраняется и никуда не отправляется.",
+            "Локальная запись PCM 16 кГц / mono. Аудио не сохраняется и не отправляется.",
             13, Color.rgb(190, 202, 218), false
         ))
         root.addView(actionButton("Проверить микрофон (2,5 сек)", ::startMicrophoneTest))
-        root.addView(panelText("Результат: " + micResult).also { micResultView = it })
+        micResultView = panelText("Результат: " + micResult)
+        root.addView(micResultView)
 
-        section(root, "3. Синтез речи")
+        section(root, "3. Rioplatense ASR")
+        root.addView(panelText(
+            "Zipformer INT8 для аргентинского испанского, около 37 MB. Первый запуск скачивает четыре файла с Hugging Face и проверяет SHA-256. После этого распознавание работает локально."
+        ))
+        asrInfoView = panelText("Модель: не загружена")
+        root.addView(asrInfoView)
+        root.addView(actionButton("Скачать и загрузить ASR-модель", ::prepareSpanishAsr))
+        root.addView(text(
+            "Тестовая фраза: «Hola, ¿cómo andás? Necesito un turno para mañana». После нажатия говори около 5 секунд.",
+            13, Color.rgb(190, 202, 218), false
+        ))
+        root.addView(actionButton("Записать 5 секунд и распознать", ::startAsrTest))
+        asrResultView = panelText("Результат: " + asrRunResult)
+        root.addView(asrResultView)
+
+        section(root, "4. Синтез речи")
         ttsInfoView = panelText("Проверяем установленный Android TTS...")
         root.addView(ttsInfoView)
         root.addView(actionButton("Озвучить тестовую фразу (локальный испанский)", ::runTtsTest))
-        root.addView(panelText("Результат: " + ttsResult).also { ttsResultView = it })
+        ttsResultView = panelText("Результат: " + ttsResult)
+        root.addView(ttsResultView)
 
-        section(root, "4. CPU")
+        section(root, "5. CPU")
         root.addView(text(
-            "Небольшой повторяемый CPU microbenchmark. Это проверка общей производительности, не скорость ASR или перевода.",
+            "Простой целочисленный microbenchmark для сравнения сборок. Это не тест скорости нейросети.",
             13, Color.rgb(190, 202, 218), false
         ))
         root.addView(actionButton("Запустить CPU-тест", ::runCpuTest))
-        root.addView(panelText("Результат: " + cpuResult).also { cpuResultView = it })
-
-        section(root, "5. Движок и модели")
-        root.addView(panelText(
-            "sherpa-onnx / ONNX Runtime: пока не подключены. Это сделано намеренно: сначала фиксируем одну совместимую ARM64-сборку runtime, чтобы не получить две конфликтующие libonnxruntime.so. Каталог Hugging Face будет включён после публикации проверенного manifest.json с SHA-256."
-        ))
-        root.addView(panelText(
-            "Загрузчик моделей уже подготовлен в коде: HTTPS, временный .part-файл, проверка SHA-256 и атомарное переименование. В этой версии он ещё не привязан к удалённому каталогу."
-        ))
+        cpuResultView = panelText("Результат: " + cpuResult)
+        root.addView(cpuResultView)
 
         section(root, "6. Отчёт")
         root.addView(text(
-            "Отчёт включает модель устройства, Android API, ABI, доступную память, PSS процесса и результаты тестов.",
+            "Скопируй отчёт после загрузки ASR-модели и выполнения распознавания. Он сравнит память до и после inference.",
             13, Color.rgb(190, 202, 218), false
         ))
         root.addView(actionButton("Скопировать отчёт", ::copyReport))
@@ -130,10 +152,6 @@ class MainActivity : Activity() {
             setPadding(0, dp(22), 0, 0)
         })
     }
-
-    private lateinit var micResultView: TextView
-    private lateinit var ttsResultView: TextView
-    private lateinit var cpuResultView: TextView
 
     private fun initializeSystemTts() {
         tts = TextToSpeech(this) { result ->
@@ -159,13 +177,13 @@ class MainActivity : Activity() {
                         (if (localArgentine == null) " / fallback, not es-AR" else " / exact es-AR")
                 } else {
                     selectedVoiceDescription =
-                        "Офлайн-голос испанского не найден; тест отключён, сетевые голоса не используются"
+                        "Офлайн-голос испанского не найден; сетевые голоса не используются"
                     ttsResult = "Нет установленного офлайн-голоса испанского"
                 }
                 mainHandler.post {
                     ttsInfoView.text = "Движок: " + (engine?.defaultEngine ?: "неизвестен") +
                         "\nГолос: " + selectedVoiceDescription +
-                        "\nИспользуется только установленный офлайн-голос. Это не Piper Daniela."
+                        "\nЭто системный голос телефона, не Piper Daniela."
                     refreshReport()
                 }
             } else {
@@ -183,7 +201,7 @@ class MainActivity : Activity() {
     private fun runTtsTest() {
         val engine = tts
         if (!ttsReady || engine == null) {
-            setStatus("Системный TTS ещё не готов или недоступен")
+            setStatus("Нет установленного офлайн-голоса испанского")
             return
         }
 
@@ -232,86 +250,153 @@ class MainActivity : Activity() {
         refreshReport()
     }
 
-    private fun startMicrophoneTest() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC)
+    private fun prepareSpanishAsr() {
+        if (asrEngine.isLoaded()) {
+            setStatus("Rioplatense ASR уже загружен")
             return
         }
-        performMicrophoneTest()
-    }
-
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQUEST_MIC) {
-            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                performMicrophoneTest()
-            } else {
-                setStatus("Разрешение на микрофон не выдано")
+        setStatus("Подготовка модели Rioplatense. Первичная загрузка около 37 MB...")
+        asrInfoView.text = "Модель: загрузка началась"
+        worker.execute {
+            try {
+                val result = asrEngine.load(this) { message ->
+                    mainHandler.post { asrInfoView.text = "Модель: " + message }
+                }
+                asrLoadMs = result.modelLoadMs
+                asrLoadResult = "Загружена: " +
+                    "%.1f".format(Locale.US, result.modelBytes / 1_048_576.0) +
+                    " MiB; создание recognizer " + result.modelLoadMs + " мс"
+                mainHandler.post {
+                    asrInfoView.text = "Модель готова\n" + asrLoadResult
+                    setStatus("Rioplatense ASR загружен и готов к офлайн-распознаванию")
+                    refreshReport()
+                }
+            } catch (error: Exception) {
+                asrLoadResult = "Ошибка загрузки: " +
+                    (error.message ?: error.javaClass.simpleName)
+                mainHandler.post {
+                    asrInfoView.text = asrLoadResult
+                    setStatus("Не удалось подготовить ASR-модель")
+                    refreshReport()
+                }
             }
         }
     }
 
-    private fun performMicrophoneTest() {
+    private fun startAsrTest() {
+        if (!asrEngine.isLoaded()) {
+            setStatus("Сначала скачай и загрузи ASR-модель")
+            return
+        }
+        if (!hasMicrophonePermission()) {
+            requestMicrophonePermission()
+            return
+        }
+        setStatus("Запись 5 секунд. Говори по-аргентински...")
+        worker.execute {
+            try {
+                val pcm = capturePcm(5_000)
+                val result = asrEngine.transcribe(pcm)
+                asrRunResult = buildString {
+                    append("Распознано: ")
+                    append(if (result.text.isBlank()) "(пустой результат)" else result.text)
+                    append("\nАудио: ").append(result.audioMs).append(" мс")
+                    append("\nInference: ").append(result.inferenceMs).append(" мс")
+                    append("\nRTF: ").append("%.3f".format(Locale.US, result.rtf))
+                }
+                asrInferenceMs = result.inferenceMs
+                asrRtf = result.rtf
+                mainHandler.post {
+                    asrResultView.text = asrRunResult
+                    setStatus("Rioplatense ASR завершил локальное распознавание")
+                    refreshReport()
+                }
+            } catch (error: Exception) {
+                asrRunResult = "Ошибка ASR: " +
+                    (error.message ?: error.javaClass.simpleName)
+                mainHandler.post {
+                    asrResultView.text = asrRunResult
+                    setStatus("Тест ASR завершился ошибкой")
+                    refreshReport()
+                }
+            }
+        }
+    }
+
+    private fun capturePcm(durationMs: Int): ShortArray {
+        val sampleRate = 16_000
+        val minBytes = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBytes <= 0) error("AudioRecord unsupported: $minBytes")
+
+        val recorder = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            max(minBytes, sampleRate * 2)
+        )
+        try {
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                error("AudioRecord failed to initialize")
+            }
+            val targetSamples = sampleRate * durationMs / 1000
+            val output = ShortArray(targetSamples)
+            recorder.startRecording()
+            var offset = 0
+            while (offset < targetSamples) {
+                val count = recorder.read(
+                    output,
+                    offset,
+                    targetSamples - offset,
+                    AudioRecord.READ_BLOCKING
+                )
+                if (count < 0) error("AudioRecord.read failed: $count")
+                if (count == 0) continue
+                offset += count
+            }
+            micResult = "ASR-запись: $offset samples; ожидается $targetSamples samples"
+            return output
+        } finally {
+            try {
+                if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
+            } catch (_: Exception) {
+            }
+            recorder.release()
+        }
+    }
+
+    private fun startMicrophoneTest() {
+        if (!hasMicrophonePermission()) {
+            requestMicrophonePermission()
+            return
+        }
         setStatus("Запись 2,5 секунды. Скажи несколько слов...")
         worker.execute {
-            val sampleRate = 16_000
-            val minBytes = AudioRecord.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            if (minBytes <= 0) {
-                mainHandler.post { setStatus("AudioRecord: неподдерживаемая конфигурация, код " + minBytes) }
-                return@execute
-            }
-
-            var recorder: AudioRecord? = null
             try {
-                recorder = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    max(minBytes, sampleRate * 2)
-                )
-                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                    throw IllegalStateException("AudioRecord не инициализирован")
-                }
-
-                val buffer = ShortArray(max(1024, minBytes / 2))
+                val pcm = capturePcm(2_500)
                 var sumSquares = 0.0
                 var peak = 0
-                var samples = 0L
-                val started = SystemClock.elapsedRealtime()
-                recorder.startRecording()
-
-                while (SystemClock.elapsedRealtime() - started < 2_500L) {
-                    val count = recorder.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
-                    if (count < 0) throw IllegalStateException("Ошибка AudioRecord.read: " + count)
-                    for (i in 0 until count) {
-                        val value = buffer[i].toInt()
-                        val absolute = kotlin.math.abs(value)
-                        if (absolute > peak) peak = absolute
-                        sumSquares += value.toDouble() * value.toDouble()
-                    }
-                    samples += count
+                for (sample in pcm) {
+                    val value = sample.toInt()
+                    val absolute = kotlin.math.abs(value)
+                    if (absolute > peak) peak = absolute
+                    sumSquares += value.toDouble() * value.toDouble()
                 }
-
-                val rms = if (samples > 0) sqrt(sumSquares / samples) else 0.0
+                val rms = if (pcm.isNotEmpty()) sqrt(sumSquares / pcm.size) else 0.0
                 val dbfs = if (rms > 0.0) 20.0 * log10(rms / 32768.0) else -120.0
-                val duration = SystemClock.elapsedRealtime() - started
-                micResult = "Записано " + samples + " samples за " + duration +
-                    " мс; RMS=" + "%.0f".format(Locale.US, rms) +
-                    "; peak=" + peak + "; level=" + "%.1f".format(Locale.US, dbfs) + " dBFS"
+                val peakDbfs = if (peak > 0) 20.0 * log10(peak / 32768.0) else -120.0
+                micResult = "Записано " + pcm.size + " samples; duration=" +
+                    (pcm.size * 1000L / 16_000) + " мс; RMS=" +
+                    "%.0f".format(Locale.US, rms) + "; peak=" + peak +
+                    " (" + "%.1f".format(Locale.US, peakDbfs) + " dBFS); level=" +
+                    "%.1f".format(Locale.US, dbfs) + " dBFS"
                 mainHandler.post {
                     micResultView.text = "Результат: " + micResult
-                    setStatus("Микрофон протестирован. Аудио удалено из оперативного буфера.")
+                    setStatus("Микрофон протестирован. Буфер аудио удалён.")
                     refreshReport()
                 }
             } catch (error: Exception) {
@@ -321,12 +406,33 @@ class MainActivity : Activity() {
                     setStatus("Тест микрофона завершился ошибкой")
                     refreshReport()
                 }
-            } finally {
-                try {
-                    if (recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
-                } catch (_: Exception) {
-                }
-                recorder?.release()
+            }
+        }
+    }
+
+    private fun hasMicrophonePermission(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestMicrophonePermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC)
+        }
+    }
+
+    @Deprecated("Use Activity Result API in a future UI refactor")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_MIC) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                setStatus("Разрешение микрофона получено. Повтори тест.")
+            } else {
+                setStatus("Разрешение на микрофон не выдано")
             }
         }
     }
@@ -363,6 +469,7 @@ class MainActivity : Activity() {
         } else {
             "API ниже 29"
         }
+        val proc = readProcMemInfo()
 
         val details = buildString {
             append("Устройство: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append('\n')
@@ -370,20 +477,47 @@ class MainActivity : Activity() {
             append("Build: ").append(Build.DEVICE).append(" / ").append(Build.HARDWARE).append('\n')
             append("ABI: ").append(Build.SUPPORTED_ABIS.joinToString()).append('\n')
             append("CPU cores: ").append(Runtime.getRuntime().availableProcessors()).append('\n')
-            append("RAM total: ").append(memory.totalMem / (1024 * 1024)).append(" MB\n")
-            append("RAM available: ").append(memory.availMem / (1024 * 1024)).append(" MB\n")
+            append("ActivityManager RAM total: ").append(memory.totalMem / (1024 * 1024)).append(" MiB\n")
+            append("ActivityManager RAM available: ").append(memory.availMem / (1024 * 1024)).append(" MiB\n")
+            append("Memory class: ").append(activityManager.memoryClass).append(" MiB\n")
+            append("Large memory class: ").append(activityManager.largeMemoryClass).append(" MiB\n")
+            append("isLowRamDevice: ").append(activityManager.isLowRamDevice).append('\n')
+            append("Proc MemTotal: ").append(proc["MemTotal"] ?: "unavailable").append('\n')
+            append("Proc MemAvailable: ").append(proc["MemAvailable"] ?: "unavailable").append('\n')
+            append("Proc SwapTotal: ").append(proc["SwapTotal"] ?: "unavailable").append('\n')
+            append("Proc SwapFree: ").append(proc["SwapFree"] ?: "unavailable").append('\n')
             append("Low memory flag: ").append(memory.lowMemory).append('\n')
             append("App PSS: ").append(processMemory.totalPss).append(" KB\n")
             append("Private dirty: ").append(processMemory.totalPrivateDirty).append(" KB\n")
             append("Thermal status: ").append(thermal).append('\n')
             append("Mic test: ").append(micResult).append('\n')
             append("System TTS: ").append(ttsResult).append('\n')
-            append("Exact es-AR voice: ").append(exactArgentineVoice).append('\n')
+            append("Exact es-AR system voice: ").append(exactArgentineVoice).append('\n')
             append("TTS voice info: ").append(selectedVoiceDescription).append('\n')
             append("CPU test: ").append(cpuResult).append('\n')
-            append("ONNX / sherpa-onnx: not integrated in 0.1.0")
+            append("ASR model: ").append(asrLoadResult).append('\n')
+            append("ASR inference: ").append(asrRunResult).append('\n')
+            append("ASR load ms: ").append(asrLoadMs).append('\n')
+            append("ASR inference ms: ").append(asrInferenceMs).append('\n')
+            append("ASR RTF: ").append(if (asrRtf >= 0) "%.3f".format(Locale.US, asrRtf) else "not tested").append('\n')
+            append("sherpa-onnx: ").append(if (asrEngine.isLoaded()) "loaded" else "not loaded")
         }
         reportView.text = details
+    }
+
+    private fun readProcMemInfo(): Map<String, String> {
+        val wanted = setOf("MemTotal", "MemAvailable", "SwapTotal", "SwapFree")
+        return try {
+            File("/proc/meminfo").useLines { lines ->
+                lines.mapNotNull { line ->
+                    val key = line.substringBefore(':')
+                    if (key !in wanted) return@mapNotNull null
+                    key to line.substringAfter(':').trim()
+                }.toMap()
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
     }
 
     private fun thermalLabel(status: Int): String = when (status) {
@@ -465,11 +599,10 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private fun reportText(): String = if (::reportView.isInitialized) reportView.text.toString() else ""
-
     override fun onDestroy() {
         tts?.stop()
         tts?.shutdown()
+        asrEngine.close()
         worker.shutdownNow()
         super.onDestroy()
     }
