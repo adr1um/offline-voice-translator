@@ -1,46 +1,61 @@
 # Nyx Translator
 
-Offline-first, on-device speech translation for Android, initially targeting the Xiaomi POCO M5 (Helio G99, 4 GB RAM).
+Offline-first, on-device speech translation for Android, initially targeting the Xiaomi POCO M5 (Helio G99).
 
-## Current milestone: 0.1.0 benchmark shell
+## Current milestone: 0.2.0 — Rioplatense ASR probe
 
-This first APK is a device probe, not yet a speech translator. It checks:
+The app includes:
 
-- Android/device/ABI information and app memory (PSS).
-- Microphone capture at 16 kHz mono PCM and input level.
-- The phone's installed Android TTS engine and its available Spanish (Argentina) voice.
-- A small repeatable CPU microbenchmark.
-- Diagnostic report export.
+- Android/device/RAM/PSS/thermal diagnostics, including `/proc/meminfo`.
+- Local 16 kHz mono microphone capture.
+- System TTS baseline, restricted to installed offline Spanish voices.
+- CPU microbenchmark (not an inference benchmark).
+- sherpa-onnx 2.0.3 Android runtime.
+- Download and SHA-256 verification of the Rioplatense Zipformer INT8 model.
+- Local Spanish transcription benchmark with inference time and RTF.
+- No microphone audio is uploaded.
 
-The system TTS test is only a baseline. It is **not** the project's final Piper/Supertonic neural TTS. ASR and ONNX Runtime are deliberately not reported as working until the selected native runtime and model are integrated and tested.
+The first model download is approximately 37 MB. After the files are downloaded and verified, transcription runs offline.
 
 ## Build
 
-GitHub Actions builds an ARM64 debug APK on pushes to `main` and on manual dispatch. The workflow also uploads the APK as a workflow artifact and creates a prerelease containing the APK.
+GitHub Actions downloads the pinned sherpa-onnx Android AAR, verifies its SHA-256, downloads the pinned model files from Hugging Face to calculate their SHA-256, embeds the manifest into the APK, and builds an ARM64 debug APK.
 
-Open **Actions → Android APK → latest successful run** or **Releases** to download it. Install the APK on the POCO M5 and grant microphone permission when prompted.
+Open **Actions → Android APK → latest successful run** or **Releases** to download the APK. The APK is signed with a persistent debug key stored in GitHub Actions Cache so subsequent builds can update the installed app without uninstalling it.
+
+## ASR model
+
+- Model: `surus-ai/zipformer-30m-es-rioplatense-streaming`
+- Revision pinned in CI: `6a6d7bf`
+- Quantization: INT8
+- Audio: 16 kHz, mono, 80-dimensional features
+- License: Apache-2.0
+- Runtime: sherpa-onnx 2.0.3
+
+The model card reports 5.67% WER on its Rioplatense held-out set for the INT8 ONNX model. Its published RTF and latency were measured on a 24-core server CPU, not on the POCO M5. The app therefore measures the real device rather than assuming those figures transfer.
 
 ## Architecture decisions
 
 - Kotlin + Android SDK; no local Android Studio is required.
-- Initial UI uses platform Android views to keep the first build dependency-light.
-- The first diagnostic build targets `arm64-v8a`.
-- Model weights are not bundled in the APK.
-- Model downloads must use HTTPS and SHA-256 verification.
-- sherpa-onnx / ONNX Runtime is intentionally not added until its Android native-library version is pinned, so we do not accidentally package two incompatible `libonnxruntime.so` copies.
+- The APK targets `arm64-v8a`.
+- sherpa-onnx provides the speech runtime; no second ONNX Runtime is bundled.
+- The ASR model is downloaded on demand and stored under app-private storage.
+- Model downloads use HTTPS and SHA-256 verification.
+- Model weights are not bundled inside the APK.
+- No audio leaves the device.
 
 ## Next milestones
 
-1. Verify this APK on the POCO M5 and capture the diagnostics report.
-2. Pin and integrate one sherpa-onnx Android distribution; test VAD and ASR with a tiny model.
-3. Integrate a translation runtime and tokenizer.
-4. Add model manifests, Hugging Face downloads, checksums, and offline model storage.
-5. Tune memory, thermal behavior, and end-to-end latency on-device.
+1. Measure ASR load time, RTF, PSS, thermal state and recognition quality on the POCO M5.
+2. Add Argentine Piper TTS and test end-to-end Spanish audio.
+3. Add RU+EN speech recognition.
+4. Integrate MarianMT with tokenizer and offline translation.
+5. Build the two-direction conversation UI and optimize memory/latency.
 
 ## Privacy
 
-The benchmark does not upload microphone audio. Audio is captured locally for the duration of the microphone test and discarded after calculating local input statistics. The report contains device/build/runtime information and test metrics; review it before sharing.
+Microphone audio is captured and processed locally. Audio samples are discarded after inference and are not uploaded. Model files are downloaded from Hugging Face during setup; after setup, ASR works without internet.
 
 ## License
 
-No project license has been selected yet. Third-party model and runtime licenses will be documented separately before redistributing model packages.
+Project code has no license selected yet. Third-party runtime and model licenses are documented separately. sherpa-onnx is distributed under its upstream license; the selected ASR model is Apache-2.0.
