@@ -19,7 +19,7 @@ class DiagnosticsStore(context: Context) {
         val previousExit = if (wasActive) {
             "Предыдущий процесс завершился без штатного закрытия. Последний этап: $previousStage"
         } else {
-            prefs.getString("previous_interruption", null)
+            null
         }
         if (wasActive) {
             prefs.edit()
