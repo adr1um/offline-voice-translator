@@ -1196,12 +1196,10 @@ class MainActivity : Activity() {
 
     private fun appVersionCode(): Long {
         val info = packageManager.getPackageInfo(packageName, 0)
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            info.longVersionCode
-        } else {
-            @Suppress("DEPRECATION")
-            info.versionCode.toLong()
-        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) return info.longVersionCode
+        @Suppress("DEPRECATION")
+        val legacyCode = info.versionCode
+        return legacyCode.toLong()
     }
 
     private fun signingCertificateSha256(): String {
@@ -1308,9 +1306,9 @@ class MainActivity : Activity() {
             append("English ASR load ms: ").append(diagnostics.savedLong("en_asr_load_ms", -1L)).append('\n')
             append("English ASR model files: ").append(englishAsrEngine.modelDiskBytes(this@MainActivity)).append(" bytes\n")
             append("Silero VAD loaded: ").append(vadEngine.isLoaded()).append('\n')
-            append("Silero VAD model files: ").append(vadEngine.modelDiskBytes(this@MainActivity)).append(" bytes\n')
+            append("Silero VAD model files: ").append(vadEngine.modelDiskBytes(this@MainActivity)).append(" bytes\n")
             append("Supertonic TTS loaded: ").append(supertonicTtsEngine.isLoaded()).append('\n')
-            append("Supertonic TTS model files: ").append(supertonicTtsEngine.modelDiskBytes(this@MainActivity)).append(" bytes\n')
+            append("Supertonic TTS model files: ").append(supertonicTtsEngine.modelDiskBytes(this@MainActivity)).append(" bytes\n")
             append("Voice capture active: ").append(voiceCaptureActive).append('\n')
             append("Current ASR stage: ").append(diagnostics.currentStage()).append('\n')
             append("Previous unexpected exit: ").append(diagnostics.previousInterruption()).append('\n')
