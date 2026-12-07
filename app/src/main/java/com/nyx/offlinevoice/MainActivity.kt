@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -71,6 +72,10 @@ class MainActivity : Activity() {
     private lateinit var inputView: EditText
     private lateinit var outputView: TextView
     private lateinit var voiceInputButton: Button
+    private lateinit var reverseVoiceInputButton: Button
+    private lateinit var stopButton: Button
+    private lateinit var voiceOutputCheckBox: CheckBox
+    @Volatile private var activeTurnId: Long = 0L
     private lateinit var debugContainer: LinearLayout
     private lateinit var diagnostics: DiagnosticsStore
     private var previousCrashNotice: String? = null
@@ -103,6 +108,7 @@ class MainActivity : Activity() {
         if (lastTranslatedText.isNotBlank()) outputView.text = lastTranslatedText
         currentLanguagePair = diagnostics.saved("language_pair", "ru-es")
             .takeIf { it == "ru-es" || it == "ru-en" } ?: "ru-es"
+        sourceIsRussian = diagnostics.saved("direction_source_ru", "true").toBoolean()
         continuousModeCheckBox.isChecked =
             diagnostics.saved("continuous_listening", "false").toBoolean()
         updateDirectionUi()
@@ -136,101 +142,194 @@ class MainActivity : Activity() {
     }
 
     private fun createScreen() {
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.rgb(11, 18, 32))
-            isFillViewport = true
-        }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(22), dp(18), dp(28))
-        }
-        scroll.addView(root)
-        setContentView(scroll)
+        val bg = Color.rgb(10, 14, 20)
+        val surface = Color.rgb(20, 27, 37)
+        val panel = Color.rgb(27, 36, 49)
+        val accent = Color.rgb(116, 238, 207)
+        val muted = Color.rgb(151, 168, 188)
+        val white = Color.rgb(239, 245, 250)
 
-        root.addView(text("NYX TRANSLATOR", 13, Color.rgb(53, 208, 186), true))
-        root.addView(text("Офлайн-переводчик RU ⇄ ES-AR", 24, Color.WHITE, true).apply {
-            setPadding(0, dp(5), 0, dp(4))
-        })
-        root.addView(text(
-            "Речь или текст → перевод → голос. Текст и аудио обрабатываются на устройстве.",
-            14, Color.rgb(190, 202, 218), false
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+
+        val shell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bg)
+            setPadding(dp(16), dp(12), dp(16), dp(10))
+        }
+        setContentView(shell)
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(4), dp(2), dp(12))
+        }
+        val brand = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        brand.addView(text("NYX", 22, accent, true))
+        brand.addView(text("VOICE TRANSLATOR  /  EDGE", 9, muted, true))
+        header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
+        val offlineLabel = text("●  OFFLINE", 10, accent, true).apply {
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            background = roundedBackground(surface)
+        }
+        header.addView(offlineLabel)
+        shell.addView(header)
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            clipToPadding = false
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(2), 0, dp(16))
+        }
+        scroll.addView(body)
+        shell.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
         ))
 
-        statusView = panelText("Статус: приложение запущено")
-        root.addView(statusView)
+        languagePairButton = actionButton("RU  ↔  ES-AR", ::toggleLanguagePair).apply {
+            textSize = 13f
+            setTextColor(bg)
+            background = roundedBackground(accent, dp(14))
+        }
+        body.addView(languagePairButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(46)
+        ).apply { bottomMargin = dp(10) })
 
-        section(root, "Направление перевода")
-        directionView = panelText("")
-        root.addView(directionView)
-        languagePairButton = actionButton("Языковая пара: RU ↔ ES-AR", ::toggleLanguagePair)
-        root.addView(languagePairButton)
-        root.addView(actionButton("Поменять направление", ::toggleDirection))
+        directionView = text("РУССКИЙ  →  ARGENTINA", 15, white, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(13), dp(12), dp(13))
+            background = roundedBackground(surface, dp(14), Color.rgb(47, 63, 79))
+        }
+        body.addView(directionView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, -2
+        ).apply { bottomMargin = dp(7) })
+        body.addView(actionButton("Поменять направление  ⇄", ::toggleDirection))
 
-        sourceLabelView = text("Исходный текст", 14, Color.rgb(190, 202, 218), true)
-        root.addView(sourceLabelView)
+        statusView = panelText("Готов к разговору")
+        statusView.textSize = 12f
+        statusView.setTextColor(accent)
+        body.addView(statusView)
+
+        sourceLabelView = text("ОРИГИНАЛ · РУССКИЙ", 10, muted, true).apply {
+            setPadding(dp(2), dp(12), 0, dp(5))
+        }
+        body.addView(sourceLabelView)
         inputView = EditText(this).apply {
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.rgb(120, 139, 160))
-            hint = "Напиши фразу или вставь текст..."
-            textSize = 17f
+            setTextColor(white)
+            setHintTextColor(Color.rgb(111, 128, 149))
+            hint = "Скажи фразу или введи текст…"
+            textSize = 18f
             minLines = 3
             maxLines = 6
             gravity = Gravity.TOP or Gravity.START
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            setBackgroundColor(Color.rgb(24, 36, 53))
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            setPadding(dp(15), dp(14), dp(15), dp(14))
+            background = roundedBackground(panel, dp(14), Color.rgb(42, 56, 72))
         }
-        root.addView(inputView, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
+        body.addView(inputView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, -2
         ).apply { bottomMargin = dp(8) })
 
-        root.addView(actionButton("Подготовить офлайн-перевод (загрузить языковые пакеты)", ::prepareTranslation))
-        root.addView(actionButton("Перевести и озвучить", ::translateAndSpeak))
-        voiceInputButton = actionButton("Говорить на выбранном языке", ::startVoiceTranslation)
-        root.addView(voiceInputButton)
+        body.addView(actionButton("ПЕРЕВЕСТИ ТЕКСТ", ::translateAndSpeak).apply {
+            textSize = 13f
+            setTextColor(bg)
+            background = roundedBackground(accent, dp(13))
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+        ).apply { bottomMargin = dp(13) })
+
+        body.addView(text("ПЕРЕВОД", 10, muted, true).apply {
+            setPadding(dp(2), dp(2), 0, dp(5))
+        })
+        outputView = text("Здесь появится перевод", 24, white, true).apply {
+            setPadding(dp(16), dp(18), dp(16), dp(18))
+            background = roundedBackground(surface, dp(14), Color.rgb(47, 63, 79))
+            minHeight = dp(108)
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        body.addView(outputView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, -2
+        ).apply { bottomMargin = dp(8) })
+
+        val resultActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val repeatButton = actionButton("Озвучить ещё раз", ::speakCurrentTranslation)
+        resultActions.addView(repeatButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+            rightMargin = dp(6)
+        })
+        val clearButton = actionButton("Очистить", ::clearConversation)
+        resultActions.addView(clearButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+            leftMargin = dp(6)
+        })
+        body.addView(resultActions)
+
+        section(body, "ПОВЕДЕНИЕ РАЗГОВОРА")
+        voiceOutputCheckBox = CheckBox(this).apply {
+            text = "Озвучивать перевод автоматически"
+            setTextColor(white)
+            textSize = 13f
+            buttonTintList = android.content.res.ColorStateList.valueOf(accent)
+            isChecked = diagnostics.saved("speak_translation", "true").toBoolean()
+            setOnCheckedChangeListener { _, checked ->
+                diagnostics.save("speak_translation", checked.toString())
+                setStatus(if (checked) "Автоматическая озвучка включена" else "Только текст, без автоматической озвучки")
+            }
+        }
+        body.addView(voiceOutputCheckBox)
+
         continuousModeCheckBox = CheckBox(this).apply {
-            text = "Hands-free: автоматически слушать следующую реплику"
-            setTextColor(Color.rgb(190, 202, 218))
-            textSize = 14f
+            text = "Hands-free: слушать следующую реплику"
+            setTextColor(white)
+            textSize = 13f
+            buttonTintList = android.content.res.ColorStateList.valueOf(accent)
             isChecked = diagnostics.saved("continuous_listening", "false").toBoolean()
             setOnCheckedChangeListener { _, checked ->
                 diagnostics.save("continuous_listening", checked.toString())
                 setStatus(if (checked) {
-                    "Hands-free включён. Следующая реплика начнёт записываться автоматически."
+                    "Hands-free включён. Направление между репликами не меняется автоматически."
                 } else {
-                    "Hands-free выключен."
+                    "Hands-free выключен"
                 })
             }
         }
-        root.addView(continuousModeCheckBox)
+        body.addView(continuousModeCheckBox)
 
-        section(root, "Перевод")
-        outputView = panelText("Здесь появится перевод")
-        root.addView(outputView)
-        root.addView(actionButton("Озвучить перевод ещё раз", ::speakCurrentTranslation))
-        root.addView(actionButton("Очистить поля", ::clearConversation))
+        body.addView(text(
+            "Шумоподавление: пока не подключено. Текст ASR сейчас появляется после паузы, а не во время произнесения.",
+            11, muted, false
+        ).apply { setPadding(dp(2), dp(5), dp(2), dp(8)) })
 
-        root.addView(text(
-            "Первая подготовка скачивает ASR для выбранных языков, Silero VAD, языковые пакеты ML Kit и Supertonic 3 (около 145 MiB). После загрузки распознавание, перевод и озвучка выполняются на телефоне без отправки аудио в облако. Для испанского предпочитается установленный офлайн-голос es-AR.",
-            12, Color.rgb(160, 176, 196), false
-        ).apply { setPadding(0, dp(12), 0, dp(4)) })
+        body.addView(actionButton("МОДЕЛИ И ДИАГНОСТИКА  +", ::toggleDebugPanel).apply {
+            textSize = 12f
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(46)
+        ).apply { topMargin = dp(8) })
 
-        root.addView(actionButton("Управление хранилищем и диагностика", ::toggleDebugPanel))
         debugContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
+            setPadding(dp(12), dp(6), dp(12), dp(12))
+            background = roundedBackground(surface, dp(14), Color.rgb(47, 63, 79))
         }
-        root.addView(debugContainer)
+        body.addView(debugContainer)
 
-        section(debugContainer, "Диагностика устройства")
+        section(debugContainer, "СИСТЕМА И ПАМЯТЬ")
         reportView = panelText("")
         debugContainer.addView(reportView)
         debugContainer.addView(actionButton("Обновить показатели памяти", ::refreshReport))
 
-        section(debugContainer, "Испанский ASR")
+        section(debugContainer, "ИСПАНСКИЙ ASR · ES-AR")
         asrInfoView = panelText("Модель не загружена")
         debugContainer.addView(asrInfoView)
         debugContainer.addView(actionButton("Загрузить испанский ASR", { prepareSpanishAsr() }))
@@ -240,7 +339,7 @@ class MainActivity : Activity() {
         debugContainer.addView(micResultView)
         debugContainer.addView(actionButton("Удалить скачанную ASR-модель", ::confirmModelCleanup))
 
-        section(debugContainer, "Русский ASR")
+        section(debugContainer, "РУССКИЙ ASR")
         russianAsrInfoView = panelText("Модель не загружена")
         debugContainer.addView(russianAsrInfoView)
         russianAsrResultView = panelText(
@@ -250,45 +349,79 @@ class MainActivity : Activity() {
         debugContainer.addView(actionButton("Загрузить русскую ASR-модель", { prepareRussianAsr() }))
         debugContainer.addView(actionButton("Удалить русскую ASR-модель", ::confirmRussianModelCleanup))
 
-        section(debugContainer, "Английский ASR")
+        section(debugContainer, "АНГЛИЙСКИЙ ASR")
         englishAsrInfoView = panelText("English Zipformer не загружен")
         debugContainer.addView(englishAsrInfoView)
         debugContainer.addView(actionButton("Загрузить English ASR", { prepareEnglishAsr() }))
         debugContainer.addView(actionButton("Удалить English ASR", ::confirmEnglishModelCleanup))
 
-        section(debugContainer, "Автоматическое определение конца фразы")
+        section(debugContainer, "SILERO VAD")
         vadInfoView = panelText("Silero VAD не загружен")
         debugContainer.addView(vadInfoView)
         debugContainer.addView(actionButton("Загрузить Silero VAD", { prepareVad() }))
         debugContainer.addView(actionButton("Удалить Silero VAD", ::confirmVadCleanup))
 
-        section(debugContainer, "Офлайн-нейроголос")
-        neuralTtsInfoView = panelText("Supertonic 3 не загружен. Поддерживает RU / EN / ES.")
+        section(debugContainer, "SUPERTONIC 3 · TTS")
+        neuralTtsInfoView = panelText("Supertonic 3 не загружен. Поддерживает RU / EN / ES, но не гарантирует аргентинский акцент.")
         debugContainer.addView(neuralTtsInfoView)
-        debugContainer.addView(actionButton("Загрузить Supertonic 3 (около 145 MiB)", { prepareSupertonicTts() }))
-        ttsInfoView = panelText("Проверка системного Android TTS...")
+        debugContainer.addView(actionButton("Загрузить Supertonic 3", { prepareSupertonicTts() }))
+        ttsInfoView = panelText("Проверка системного Android TTS…")
         debugContainer.addView(ttsInfoView)
         ttsResultView = panelText(ttsResult)
         debugContainer.addView(ttsResultView)
-        debugContainer.addView(actionButton("Проверить озвучивание текущего языка", ::runTtsTest))
+        debugContainer.addView(actionButton("Проверить озвучивание", ::runTtsTest))
         debugContainer.addView(actionButton("Удалить Supertonic 3", ::confirmSupertonicCleanup))
 
-        section(debugContainer, "Модели перевода")
-        debugContainer.addView(actionButton("Удалить языковые пакеты RU, ES и EN", ::confirmTranslationCleanup))
+        section(debugContainer, "ПЕРЕВОД")
+        debugContainer.addView(panelText(
+            "Сейчас: ML Kit on-device после скачивания языковых пакетов. Прямой OPUS/Marian RU ↔ ES-AR ещё не встроен."
+        ))
+        debugContainer.addView(actionButton("Подготовить текущую пару перевода", ::prepareTranslation))
+        debugContainer.addView(actionButton("Удалить языковые пакеты RU / ES / EN", ::confirmTranslationCleanup))
 
-        section(debugContainer, "Полный диагностический отчёт")
-        cpuResultView = panelText("CPU benchmark больше не требуется для обычной работы")
+        section(debugContainer, "ДИАГНОСТИЧЕСКИЙ ОТЧЁТ")
+        cpuResultView = panelText("CPU benchmark не запускался")
         debugContainer.addView(cpuResultView)
-        debugContainer.addView(actionButton("Поделиться полной диагностикой", ::shareReport))
+        debugContainer.addView(actionButton("Проверить микрофон", ::startMicrophoneTest))
+        debugContainer.addView(actionButton("Поделиться диагностикой", ::shareReport))
         debugContainer.addView(actionButton("Скопировать диагностику", ::copyReport))
 
-        root.addView(text(
-            "NYX • OFFLINE FIRST • NO CLOUD AUDIO",
-            11, Color.rgb(105, 125, 148), true
-        ).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(22), 0, 0)
+        val footer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        val directions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        voiceInputButton = actionButton("Я говорю RU", { startVoiceTranslationFrom(true) }).apply {
+            textSize = 13f
+            setTextColor(bg)
+            background = roundedBackground(accent, dp(14))
+        }
+        directions.addView(voiceInputButton, LinearLayout.LayoutParams(0, dp(58), 1f).apply {
+            rightMargin = dp(5)
         })
+        reverseVoiceInputButton = actionButton("Собеседник ES-AR", { startVoiceTranslationFrom(false) }).apply {
+            textSize = 13f
+            setTextColor(white)
+            background = roundedBackground(panel, dp(14), Color.rgb(64, 81, 100))
+        }
+        directions.addView(reverseVoiceInputButton, LinearLayout.LayoutParams(0, dp(58), 1f).apply {
+            leftMargin = dp(5)
+        })
+        footer.addView(directions)
+
+        stopButton = actionButton("СТОП  /  ПРЕРВАТЬ", ::stopCurrentTurn).apply {
+            textSize = 11f
+            setTextColor(Color.rgb(255, 176, 176))
+            background = roundedBackground(Color.rgb(62, 31, 38), dp(12), Color.rgb(113, 57, 67))
+        }
+        footer.addView(stopButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(40)
+        ).apply { topMargin = dp(7) })
+        shell.addView(footer)
+        updateDirectionUi()
     }
 
     private fun initializeSystemTts() {
@@ -349,6 +482,7 @@ class MainActivity : Activity() {
     }
 
     private fun toggleLanguagePair() {
+        invalidateCurrentTurn()
         currentLanguagePair = if (currentLanguagePair == "ru-es") "ru-en" else "ru-es"
         sourceIsRussian = true
         updateDirectionUi()
@@ -356,6 +490,7 @@ class MainActivity : Activity() {
         outputView.text = "Перевод появится здесь"
         lastTranslatedText = ""
         diagnostics.save("language_pair", currentLanguagePair)
+        diagnostics.save("direction_source_ru", "true")
         setStatus(if (currentLanguagePair == "ru-es") {
             "Выбрана пара русский ↔ аргентинский испанский"
         } else {
@@ -364,7 +499,9 @@ class MainActivity : Activity() {
     }
 
     private fun toggleDirection() {
+        invalidateCurrentTurn()
         sourceIsRussian = !sourceIsRussian
+        diagnostics.save("direction_source_ru", sourceIsRussian.toString())
         updateDirectionUi()
         outputView.text = "Перевод появится здесь"
         lastTranslatedText = ""
@@ -414,12 +551,23 @@ class MainActivity : Activity() {
         }
         directionView.text = "$source  →  $target"
         sourceLabelView.text = "Исходный текст ($source)"
-        voiceInputButton.text = if (voiceCaptureActive) {
-            "Остановить запись"
-        } else {
-            "Говорить на языке: " + sourceLanguageName()
-        }
+        val partnerLanguage = if (currentLanguagePair == "ru-es") "ES-AR" else "EN"
+        voiceInputButton.text = if (voiceCaptureActive && sourceIsRussian) "СЛУШАЮ RU…" else "Я ГОВОРЮ RU"
+        reverseVoiceInputButton.text = if (voiceCaptureActive && !sourceIsRussian) "СЛУШАЮ $partnerLanguage…" else "СОБЕСЕДНИК $partnerLanguage"
         voiceInputButton.isEnabled = true
+        reverseVoiceInputButton.isEnabled = true
+        voiceInputButton.background = roundedBackground(
+            if (sourceIsRussian) Color.rgb(116, 238, 207) else Color.rgb(27, 36, 49),
+            dp(14),
+            if (sourceIsRussian) Color.rgb(116, 238, 207) else Color.rgb(64, 81, 100),
+        )
+        reverseVoiceInputButton.background = roundedBackground(
+            if (!sourceIsRussian) Color.rgb(116, 238, 207) else Color.rgb(27, 36, 49),
+            dp(14),
+            if (!sourceIsRussian) Color.rgb(116, 238, 207) else Color.rgb(64, 81, 100),
+        )
+        reverseVoiceInputButton.setTextColor(if (!sourceIsRussian) Color.rgb(10, 14, 20) else Color.rgb(239, 245, 250))
+        voiceInputButton.setTextColor(if (sourceIsRussian) Color.rgb(10, 14, 20) else Color.rgb(239, 245, 250))
     }
 
     private fun toggleDebugPanel() {
@@ -430,6 +578,7 @@ class MainActivity : Activity() {
     }
 
     private fun clearConversation() {
+        invalidateCurrentTurn()
         inputView.setText("")
         outputView.text = "Здесь появится перевод"
         lastTranslatedText = ""
@@ -461,26 +610,37 @@ class MainActivity : Activity() {
         }
         val source = sourceLanguageCode()
         val target = targetLanguageCode()
+        val turnId = activeTurnId + 1L
+        activeTurnId = turnId
         diagnostics.save("last_source_text", original)
-        setStatus("Подготовка локального перевода...")
+        setStatus("Подготовка локального перевода…")
         translationEngine.prepare(source, target)
             .addOnSuccessListener {
-                setStatus("Перевод выполняется на устройстве...")
+                if (turnId != activeTurnId || source != sourceLanguageCode() || target != targetLanguageCode()) return@addOnSuccessListener
+                setStatus("Перевод выполняется на устройстве…")
                 translationEngine.translate(original)
                     .addOnSuccessListener { translated ->
+                        if (turnId != activeTurnId || source != sourceLanguageCode() || target != targetLanguageCode()) return@addOnSuccessListener
                         lastTranslatedText = translated
                         outputView.text = translated
                         diagnostics.save("last_translation", translated)
                         diagnostics.event("TRANSLATED $source-$target chars=" + original.length)
                         setStatus("Переведено локально")
-                        speakTranslatedText(translated, target)
+                        if (::voiceOutputCheckBox.isInitialized && voiceOutputCheckBox.isChecked) {
+                            speakTranslatedText(translated, target)
+                        } else {
+                            setStatus("Перевод готов. Автоматическая озвучка выключена.")
+                            continueHandsFreeConversation()
+                        }
                     }
                     .addOnFailureListener { error ->
+                        if (turnId != activeTurnId) return@addOnFailureListener
                         diagnostics.recordFailure("TRANSLATION", error)
                         setStatus("Ошибка перевода: " + (error.message ?: error.javaClass.simpleName))
                     }
             }
             .addOnFailureListener { error ->
+                if (turnId != activeTurnId) return@addOnFailureListener
                 diagnostics.recordFailure("TRANSLATION_MODEL_DOWNLOAD", error)
                 setStatus("Не удалось подготовить языковые пакеты: " + (error.message ?: error.javaClass.simpleName))
             }
@@ -533,8 +693,9 @@ class MainActivity : Activity() {
         }
 
         if (!supertonicTtsEngine.isLoaded()) {
+            val turnId = activeTurnId
             prepareSupertonicTts {
-                speakTranslatedText(value, languageCode)
+                if (turnId == activeTurnId) speakTranslatedText(value, languageCode)
             }
             return
         }
@@ -585,6 +746,38 @@ class MainActivity : Activity() {
         }, 350L)
     }
 
+    private fun startVoiceTranslationFrom(fromRussian: Boolean) {
+        if (voiceCaptureActive) {
+            stopCurrentTurn()
+            return
+        }
+        sourceIsRussian = fromRussian
+        updateDirectionUi()
+        startVoiceTranslation()
+    }
+
+    private fun invalidateCurrentTurn() {
+        activeTurnId += 1L
+        stopVoiceCaptureRequested = true
+        try { tts?.stop() } catch (_: Exception) {}
+        try { supertonicTtsEngine.stop() } catch (_: Exception) {}
+    }
+
+    private fun stopCurrentTurn() {
+        val wasActive = voiceCaptureActive
+        invalidateCurrentTurn()
+        if (::continuousModeCheckBox.isInitialized && continuousModeCheckBox.isChecked) {
+            continuousModeCheckBox.isChecked = false
+        }
+        diagnostics.event("STOP_REQUESTED active=" + wasActive)
+        setStatus(if (wasActive) {
+            "Остановка текущей реплики…"
+        } else {
+            "Воспроизведение и автоматическое продолжение остановлены"
+        })
+        updateDirectionUi()
+    }
+
     private fun startVoiceTranslation() {
         if (voiceCaptureActive) {
             stopVoiceCaptureRequested = true
@@ -597,13 +790,25 @@ class MainActivity : Activity() {
         }
 
         val sourceCode = sourceLanguageCode()
+        val turnId = activeTurnId + 1L
+        activeTurnId = turnId
         voiceCaptureActive = true
         stopVoiceCaptureRequested = false
         updateDirectionUi()
-        setStatus("Подготовка автоматического определения речи...")
+        setStatus("Подготовка распознавания…")
         prepareVad {
+            if (turnId != activeTurnId) {
+                voiceCaptureActive = false
+                updateDirectionUi()
+                return@prepareVad
+            }
             prepareSourceAsr(sourceCode) {
-                beginVadCapture(sourceCode)
+                if (turnId == activeTurnId) {
+                    beginVadCapture(sourceCode, turnId)
+                } else {
+                    voiceCaptureActive = false
+                    updateDirectionUi()
+                }
             }
         }
     }
@@ -621,13 +826,15 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun beginVadCapture(language: String) {
+    private fun beginVadCapture(language: String, turnId: Long) {
         setStatus("Говори на языке: " + sourceLanguageName() +
             ". Пауза завершит реплику. Нажми эту же кнопку для остановки.")
         worker.execute {
             try {
+                if (turnId != activeTurnId) return@execute
                 val pcm = captureSpeechWithVad()
                 require(pcm.isNotEmpty()) { "Не удалось выделить речевую фразу" }
+                if (turnId != activeTurnId) return@execute
                 micResult = describePcmSignal(pcm, "VAD speech segment")
                 diagnostics.save("mic_result", micResult)
                 val result = when (language) {
@@ -649,6 +856,11 @@ class MainActivity : Activity() {
                 diagnostics.event("VOICE_SOURCE " + language + " chars=" + result.text.length +
                     " inference_ms=" + result.inferenceMs)
                 mainHandler.post {
+                    if (turnId != activeTurnId) {
+                        voiceCaptureActive = false
+                        updateDirectionUi()
+                        return@post
+                    }
                     voiceCaptureActive = false
                     updateDirectionUi()
                     if (sourceLanguageCode() != language) {
@@ -669,6 +881,11 @@ class MainActivity : Activity() {
             } catch (error: Throwable) {
                 diagnostics.recordFailure("VOICE_TRANSLATION_" + language, error)
                 mainHandler.post {
+                    if (turnId != activeTurnId) {
+                        voiceCaptureActive = false
+                        updateDirectionUi()
+                        return@post
+                    }
                     voiceCaptureActive = false
                     updateDirectionUi()
                     setStatus("Ошибка голосового перевода: " +
@@ -677,6 +894,12 @@ class MainActivity : Activity() {
                 }
             } finally {
                 stopVoiceCaptureRequested = false
+                if (turnId != activeTurnId) {
+                    mainHandler.post {
+                        voiceCaptureActive = false
+                        updateDirectionUi()
+                    }
+                }
             }
         }
     }
@@ -955,6 +1178,8 @@ class MainActivity : Activity() {
                 if (error is VirtualMachineError || error is ThreadDeath) throw error
                 mainHandler.post {
                     asrInfoView.text = asrLoadResult
+                    voiceCaptureActive = false
+                    updateDirectionUi()
                     setStatus("Не удалось подготовить ASR-модель")
                     refreshReport()
                 }
@@ -1020,6 +1245,8 @@ class MainActivity : Activity() {
                     russianAsrInfoView.text =
                         "Ошибка загрузки русской модели: " +
                             (error.message ?: error.javaClass.simpleName)
+                    voiceCaptureActive = false
+                    updateDirectionUi()
                     setStatus("Не удалось подготовить русскую ASR-модель")
                     refreshReport()
                 }
@@ -1687,10 +1914,20 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun roundedBackground(
+        fill: Int,
+        radius: Int = dp(12),
+        stroke: Int = fill,
+    ): GradientDrawable = GradientDrawable().apply {
+        setColor(fill)
+        cornerRadius = radius.toFloat()
+        if (stroke != fill) setStroke(dp(1), stroke)
+    }
+
     private fun panelText(value: String): TextView {
         return text(value, 13, Color.rgb(220, 229, 240), false).apply {
             setPadding(dp(13), dp(12), dp(13), dp(12))
-            setBackgroundColor(Color.rgb(24, 36, 53))
+            background = roundedBackground(Color.rgb(24, 36, 53), dp(12), Color.rgb(42, 56, 72))
             val params = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1704,6 +1941,10 @@ class MainActivity : Activity() {
         return Button(this).apply {
             text = label
             isAllCaps = false
+            textSize = 13f
+            setTextColor(Color.rgb(224, 233, 242))
+            background = roundedBackground(Color.rgb(27, 36, 49), dp(11), Color.rgb(45, 60, 77))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) stateListAnimator = null
             setOnClickListener { action() }
             val params = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1720,6 +1961,7 @@ class MainActivity : Activity() {
         diagnostics.stage("activity_destroyed")
         diagnostics.endSession()
         stopVoiceCaptureRequested = true
+        activeTurnId += 1L
         supertonicTtsEngine.stop()
         tts?.stop()
         tts?.shutdown()
