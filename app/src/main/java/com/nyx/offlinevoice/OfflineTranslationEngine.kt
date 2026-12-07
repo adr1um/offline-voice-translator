@@ -53,15 +53,18 @@ class OfflineTranslationEngine {
         val manager = RemoteModelManager.getInstance()
         val russian = TranslateRemoteModel.Builder(TranslateLanguage.RUSSIAN).build()
         val spanish = TranslateRemoteModel.Builder(TranslateLanguage.SPANISH).build()
+        val english = TranslateRemoteModel.Builder(TranslateLanguage.ENGLISH).build()
         return Tasks.whenAll(
             manager.deleteDownloadedModel(russian),
-            manager.deleteDownloadedModel(spanish)
+            manager.deleteDownloadedModel(spanish),
+            manager.deleteDownloadedModel(english)
         )
     }
 
     private fun toMlKitCode(code: String): String = when (code) {
         "ru" -> TranslateLanguage.RUSSIAN
         "es" -> TranslateLanguage.SPANISH
+        "en" -> TranslateLanguage.ENGLISH
         else -> error("Unsupported language: $code")
     }
 }
