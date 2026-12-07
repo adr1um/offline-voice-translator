@@ -290,7 +290,12 @@ class MainActivity : Activity() {
                         diagnostics.event("ASR_PROGRESS " + message)
                         mainHandler.post { asrInfoView.text = "Модель: " + message }
                     },
-                    onStage = { stage -> diagnostics.stage(stage) }
+                    onStage = { stage ->
+                        diagnostics.stage(stage)
+                        if (stage.startsWith("native_recognizer_create")) {
+                            diagnostics.event("MEMORY_CHECKPOINT " + memorySnapshot())
+                        }
+                    }
                 )
                 asrLoadMs = result.modelLoadMs
                 asrLoadResult = "Файлы: " +
@@ -526,6 +531,11 @@ class MainActivity : Activity() {
             append("Build: ").append(Build.DEVICE).append(" / ").append(Build.HARDWARE).append('\n')
             append("ABI: ").append(Build.SUPPORTED_ABIS.joinToString()).append('\n')
             append("CPU cores: ").append(Runtime.getRuntime().availableProcessors()).append('\n')
+            append("App version: ").append(packageManager.getPackageInfo(packageName, 0).versionName).append('\n')
+            append("Java heap max/total/free: ")
+                .append(Runtime.getRuntime().maxMemory() / (1024 * 1024)).append("/")
+                .append(Runtime.getRuntime().totalMemory() / (1024 * 1024)).append("/")
+                .append(Runtime.getRuntime().freeMemory() / (1024 * 1024)).append(" MiB\n")
             append("ActivityManager RAM total: ").append(memory.totalMem / (1024 * 1024)).append(" MiB\n")
             append("ActivityManager RAM available: ").append(memory.availMem / (1024 * 1024)).append(" MiB\n")
             append("Memory class: ").append(activityManager.memoryClass).append(" MiB\n")
@@ -563,6 +573,15 @@ class MainActivity : Activity() {
             }
             append("App data free: ").append(filesDir.usableSpace / (1024 * 1024)).append(" MiB\n")
             append("App cache bytes: ").append(folderSize(cacheDir)).append('\n')
+            val nativeDir = File(applicationInfo.nativeLibraryDir)
+            append("Native library directory: ").append(nativeDir.absolutePath).append('\n')
+            listOf("libonnxruntime.so", "libsherpa-onnx-c-api.so", "libsherpa-onnx-cxx-api.so", "libsherpa-onnx-jni.so")
+                .forEach { library ->
+                    val file = File(nativeDir, library)
+                    append("Native lib ").append(library).append(": ")
+                        .append(if (file.isFile) file.length().toString() + " bytes" else "MISSING")
+                        .append('\n')
+                }
         }
         reportView.text = details
     }
@@ -670,6 +689,19 @@ class MainActivity : Activity() {
     private fun folderSize(directory: File): Long {
         if (!directory.exists()) return 0L
         return directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    private fun memorySnapshot(): String {
+        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memory = ActivityManager.MemoryInfo()
+        activityManager.getMemoryInfo(memory)
+        val pss = Debug.MemoryInfo()
+        Debug.getMemoryInfo(pss)
+        val runtime = Runtime.getRuntime()
+        return "avail=" + memory.availMem / (1024 * 1024) +
+            "MiB; appPss=" + pss.totalPss + "KB; javaHeap=" +
+            runtime.totalMemory() / (1024 * 1024) + "/" +
+            runtime.maxMemory() / (1024 * 1024) + "MiB"
     }
 
     private fun restoreSavedResults() {
