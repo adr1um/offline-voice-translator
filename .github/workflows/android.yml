@@ -61,6 +61,27 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Download and verify sherpa-onnx Android runtime
+        run: |
+          mkdir -p app/libs
+          curl -fL --retry 3 \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar \
+            -o app/libs/sherpa-onnx-2.0.3.aar
+          echo "4c766e2e74c9d33d595338c21fe3b305c73ba45d47e96a235675c33142a2ec50  app/libs/sherpa-onnx-2.0.3.aar" | sha256sum -c -
+
+      - name: Download and fingerprint Rioplatense Zipformer
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/nyx-asr-model app/src/main/assets
+          MODEL_BASE="https://huggingface.co/surus-ai/zipformer-30m-es-rioplatense-streaming/resolve/6a6d7bf"
+          for file in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do
+            curl -fL --retry 3 "$MODEL_BASE/$file" -o "/tmp/nyx-asr-model/$file"
+          done
+          python3 scripts/create_asr_manifest.py \
+            --model-dir /tmp/nyx-asr-model \
+            --output app/src/main/assets/model-manifest.json \
+            --revision 6a6d7bf
+
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug --stacktrace
 
@@ -77,7 +98,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: benchmark-${{ github.run_number }}
-          name: Benchmark build #${{ github.run_number }}
+          name: Nyx Translator 0.2.0 · Rioplatense ASR probe
           prerelease: true
           generate_release_notes: true
           files: app/build/outputs/apk/debug/app-debug.apk
