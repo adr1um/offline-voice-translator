@@ -98,7 +98,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: benchmark-${{ github.run_number }}
-          name: Nyx Translator 0.2.0 · Rioplatense ASR probe
+          name: Nyx Translator 0.3.0 · persistent diagnostics and ASR cleanup
           prerelease: true
           generate_release_notes: true
           files: app/build/outputs/apk/debug/app-debug.apk
