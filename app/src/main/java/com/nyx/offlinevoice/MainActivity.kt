@@ -284,10 +284,14 @@ class MainActivity : Activity() {
         asrInfoView.text = "Модель: загрузка началась"
         worker.execute {
             try {
+                var lastLoggedProgress = ""
                 val result = asrEngine.load(
                     context = this,
                     onProgress = { message ->
-                        diagnostics.event("ASR_PROGRESS " + message)
+                        if (message != lastLoggedProgress) {
+                            diagnostics.event("ASR_PROGRESS " + message)
+                            lastLoggedProgress = message
+                        }
                         mainHandler.post { asrInfoView.text = "Модель: " + message }
                     },
                     onStage = { stage ->
@@ -338,6 +342,10 @@ class MainActivity : Activity() {
         worker.execute {
             try {
                 val pcm = capturePcm(5_000)
+                micResult = describePcmSignal(pcm, "ASR capture")
+                diagnostics.save("mic_result", micResult)
+                diagnostics.event("ASR_AUDIO_CAPTURE " + micResult)
+                mainHandler.post { micResultView.text = "Результат: " + micResult }
                 val result = asrEngine.transcribe(pcm)
                 asrRunResult = buildString {
                     append("Распознано: ")
@@ -462,6 +470,28 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun describePcmSignal(pcm: ShortArray, source: String): String {
+        if (pcm.isEmpty()) return source + ": empty audio buffer"
+        var sumSquares = 0.0
+        var peak = 0
+        for (sample in pcm) {
+            val value = sample.toInt()
+            val magnitude = kotlin.math.abs(value)
+            if (magnitude > peak) peak = magnitude
+            sumSquares += value.toDouble() * value.toDouble()
+        }
+        val rms = sqrt(sumSquares / pcm.size)
+        val rmsDbfs = if (rms > 0.0) 20.0 * log10(rms / 32768.0) else -120.0
+        val peakDbfs = if (peak > 0) 20.0 * log10(peak / 32768.0) else -120.0
+        val durationMs = pcm.size * 1000L / 16_000
+        return source + ": samples=" + pcm.size +
+            "; duration=" + durationMs + " ms" +
+            "; RMS=" + "%.0f".format(Locale.US, rms) +
+            " (" + "%.1f".format(Locale.US, rmsDbfs) + " dBFS)" +
+            "; peak=" + peak +
+            " (" + "%.1f".format(Locale.US, peakDbfs) + " dBFS)"
+    }
+
     private fun hasMicrophonePermission(): Boolean {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -574,14 +604,29 @@ class MainActivity : Activity() {
             append("App data free: ").append(filesDir.usableSpace / (1024 * 1024)).append(" MiB\n")
             append("App cache bytes: ").append(folderSize(cacheDir)).append('\n')
             val nativeDir = File(applicationInfo.nativeLibraryDir)
+            val extractNative = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_EXTRACT_NATIVE_LIBS) != 0
+            append("Native library extraction enabled: ").append(extractNative).append('\n')
             append("Native library directory: ").append(nativeDir.absolutePath).append('\n')
-            listOf("libonnxruntime.so", "libsherpa-onnx-c-api.so", "libsherpa-onnx-cxx-api.so", "libsherpa-onnx-jni.so")
-                .forEach { library ->
-                    val file = File(nativeDir, library)
-                    append("Native lib ").append(library).append(": ")
-                        .append(if (file.isFile) file.length().toString() + " bytes" else "MISSING")
-                        .append('\n')
+            append("Native library directory exists: ").append(nativeDir.isDirectory).append('\n')
+            val abi = Build.SUPPORTED_ABIS.firstOrNull { it == "arm64-v8a" || it == "armeabi-v7a" || it == "armeabi" }
+            if (abi != null) {
+                val apk = File(applicationInfo.sourceDir)
+                append("Checking native libraries inside APK: ").append(apk.name).append('\n')
+                try {
+                    java.util.zip.ZipFile(apk).use { zip ->
+                        listOf("libonnxruntime.so", "libsherpa-onnx-c-api.so", "libsherpa-onnx-cxx-api.so", "libsherpa-onnx-jni.so")
+                            .forEach { library ->
+                                val entry = zip.getEntry("lib/" + abi + "/" + library)
+                                append("APK native lib ").append(library).append(": ")
+                                    .append(if (entry != null) entry.size.toString() + " bytes" else "MISSING")
+                                    .append('\n')
+                            }
+                    }
+                } catch (error: Exception) {
+                    append("APK native library inspection failed: ").append(error.message).append('\n')
                 }
+            }
         }
         reportView.text = details
     }
@@ -616,7 +661,7 @@ class MainActivity : Activity() {
         refreshReport()
         return reportView.text.toString() +
             "\n\n=== PERSISTENT EVENT LOG (last 12 KB) ===\n" +
-            diagnostics.logTail() +
+            diagnostics.logTail(24_000) +
             "\n\n=== LAST EXCEPTION ===\n" + diagnostics.lastException()
     }
 
