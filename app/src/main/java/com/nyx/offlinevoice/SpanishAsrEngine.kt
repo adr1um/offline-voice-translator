@@ -30,8 +30,10 @@ class SpanishAsrEngine {
 
     fun load(
         context: Context,
-        onProgress: (String) -> Unit = {}
+        onProgress: (String) -> Unit = {},
+        onStage: (String) -> Unit = {}
     ): AsrLoadResult {
+        onStage("asr_manifest_read")
         val manifestText = context.assets.open("model-manifest.json")
             .bufferedReader(Charsets.UTF_8)
             .use { it.readText() }
@@ -43,6 +45,7 @@ class SpanishAsrEngine {
             error("Cannot create model directory")
         }
 
+        onStage("asr_model_files_check")
         var totalBytes = 0L
         for (i in 0 until files.length()) {
             val item = files.getJSONObject(i)
@@ -64,6 +67,7 @@ class SpanishAsrEngine {
                 destination.delete()
             }
 
+            onStage("asr_downloading_$name")
             onProgress("Загрузка $name...")
             ModelDownloader.downloadAndVerify(url, destination, sha) { downloaded, total ->
                 val suffix = if (total > 0) {
@@ -88,7 +92,8 @@ class SpanishAsrEngine {
             "The downloaded ASR model is incomplete"
         }
 
-        onProgress("Создание sherpa-onnx recognizer...")
+        onStage("asr_model_files_verified")
+        onProgress("Файлы модели проверены; создание sherpa-onnx recognizer...")
         val start = SystemClock.elapsedRealtime()
         val config = OnlineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = 16_000, featureDim = 80),
@@ -108,7 +113,9 @@ class SpanishAsrEngine {
             decodingMethod = "greedy_search",
         )
 
+        onStage("native_recognizer_create_started")
         val nextRecognizer = OnlineRecognizer(config = config)
+        onStage("native_recognizer_create_completed")
         recognizer?.release()
         recognizer = nextRecognizer
         modelBytes = totalBytes
@@ -164,6 +171,15 @@ class SpanishAsrEngine {
     fun isLoaded(): Boolean = recognizer != null
 
     fun loadedModelBytes(): Long = modelBytes
+
+    fun modelDirectory(context: Context): File =
+        File(context.filesDir, "models/es-ar-rioplatense")
+
+    fun modelDiskBytes(context: Context): Long {
+        val directory = modelDirectory(context)
+        if (!directory.exists()) return 0L
+        return directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
 
     fun close() {
         recognizer?.release()
