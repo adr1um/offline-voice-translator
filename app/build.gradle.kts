@@ -18,9 +18,7 @@ android {
             abiFilters += "arm64-v8a"
         }
 
-        buildConfigField("String", "MODEL_MANIFEST_URL", "\" \"")
     }
-
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
