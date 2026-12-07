@@ -241,7 +241,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: benchmark-${{ github.run_number }}
-          name: Nyx Translator 0.6.0 · RU/ES/EN + VAD + offline neural TTS
+          name: Nyx Translator 0.6.1 · conversation UI + stability fixes
           prerelease: true
           generate_release_notes: true
           fail_on_unmatched_files: true
