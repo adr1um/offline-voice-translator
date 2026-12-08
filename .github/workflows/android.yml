@@ -202,10 +202,10 @@ jobs:
           cp "$APK" nyx-translator-update.apk
           {
             echo "## Install/update identity"
-            echo "- Package: `$PACKAGE`"
-            echo "- Version: `$VERSION_NAME`"
-            echo "- versionCode: `$VERSION_CODE`"
-            echo "- Signing certificate SHA-256: `$CERT_SHA256`"
+            echo "- Package: $PACKAGE"
+            echo "- Version: $VERSION_NAME"
+            echo "- versionCode: $VERSION_CODE"
+            echo "- Signing certificate SHA-256: $CERT_SHA256"
           } >> "$GITHUB_STEP_SUMMARY"
           cat > nyx-update-info.txt <<EOF
           Nyx Translator Android update
