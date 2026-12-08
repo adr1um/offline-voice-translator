@@ -33,8 +33,10 @@ class DiagnosticsStore(context: Context) {
             .putString("current_stage", "app_start")
             .putLong("session_started", System.currentTimeMillis())
             .commit()
-        append("SESSION_START app_version=").append(BuildConfig.VERSION_NAME)
-            .append(" version_code=").append(BuildConfig.VERSION_CODE)
+        append(
+            "SESSION_START app_version=" + BuildConfig.VERSION_NAME +
+                " version_code=" + BuildConfig.VERSION_CODE
+        )
         return previousExit
     }
 
