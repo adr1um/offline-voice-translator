@@ -876,7 +876,7 @@ class MainActivity : Activity() {
         worker.execute {
             try {
                 if (turnId != activeTurnId) return@execute
-                val captured = captureSpeechWithVad(language) { partial ->
+                val captured = captureSpeechWithVad(language = language, onPartialText = { partial ->
                     mainHandler.post {
                         if (turnId == activeTurnId && partial.isNotBlank()) {
                             inputView.setText(partial)
@@ -884,7 +884,7 @@ class MainActivity : Activity() {
                             setStatus("Распознавание в реальном времени: " + partial.takeLast(72))
                         }
                     }
-                }
+                })
                 val pcm = captured.pcm
                 require(pcm.isNotEmpty()) { "Не удалось выделить речевую фразу" }
                 if (turnId != activeTurnId) return@execute
