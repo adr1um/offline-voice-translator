@@ -4,6 +4,7 @@ import android.content.Context
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineRecognizer
+import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import org.json.JSONObject
@@ -166,6 +167,48 @@ class SpanishAsrEngine {
             )
         } finally {
             stream.release()
+        }
+    }
+
+    /**
+     * A live ASR stream. Feed microphone frames as they arrive and call finish()
+     * after VAD detects the end of the utterance.
+     */
+    fun createStreamingSession(): StreamingSession {
+        val active = recognizer ?: error("ASR model is not loaded")
+        return StreamingSession(active, active.createStream())
+    }
+
+    class StreamingSession internal constructor(
+        private val recognizer: OnlineRecognizer,
+        private val stream: OnlineStream,
+    ) : AutoCloseable {
+        private var finished = false
+
+        fun accept(samples: FloatArray, sampleRate: Int = 16_000): String {
+            check(!finished) { "ASR stream is already finished" }
+            if (samples.isEmpty()) return recognizer.getResult(stream).text.trim()
+            require(sampleRate == 16_000) { "This model requires 16 kHz audio" }
+            stream.acceptWaveform(samples, sampleRate)
+            while (recognizer.isReady(stream)) recognizer.decode(stream)
+            return recognizer.getResult(stream).text.trim()
+        }
+
+        fun finish(sampleRate: Int = 16_000): String {
+            if (!finished) {
+                // Small tail padding gives the streaming model right context for the last word.
+                stream.acceptWaveform(FloatArray(sampleRate / 5), sampleRate)
+                while (recognizer.isReady(stream)) recognizer.decode(stream)
+                stream.inputFinished()
+                while (recognizer.isReady(stream)) recognizer.decode(stream)
+                finished = true
+            }
+            return recognizer.getResult(stream).text.trim()
+        }
+
+        override fun close() {
+            stream.release()
+            finished = true
         }
     }
 
