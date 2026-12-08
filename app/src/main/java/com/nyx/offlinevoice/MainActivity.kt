@@ -896,10 +896,16 @@ class MainActivity : Activity() {
                 )
                 val result = when (language) {
                     "ru" -> russianAsrEngine.transcribe(pcm)
-                    "es" -> captured.streamingText?.takeIf { it.isNotBlank() }
-                        ?.let(::liveResult) ?: asrEngine.transcribe(pcm)
-                    "en" -> captured.streamingText?.takeIf { it.isNotBlank() }
-                        ?.let(::liveResult) ?: englishAsrEngine.transcribe(pcm)
+                    "es" -> {
+                        val liveText = captured.streamingText
+                        if (!liveText.isNullOrBlank()) liveResult(liveText)
+                        else asrEngine.transcribe(pcm)
+                    }
+                    "en" -> {
+                        val liveText = captured.streamingText
+                        if (!liveText.isNullOrBlank()) liveResult(liveText)
+                        else englishAsrEngine.transcribe(pcm)
+                    }
                     else -> error("Unsupported ASR language: " + language)
                 }
                 val metric = buildString {
