@@ -148,12 +148,11 @@ class MainActivity : Activity() {
     }
 
     private fun createScreen() {
-        val bg = Color.rgb(10, 14, 20)
-        val surface = Color.rgb(20, 27, 37)
-        val panel = Color.rgb(27, 36, 49)
+        val bg = Color.rgb(11, 16, 23)
+        val surface = Color.rgb(23, 32, 44)
         val accent = Color.rgb(116, 238, 207)
-        val muted = Color.rgb(151, 168, 188)
         val white = Color.rgb(239, 245, 250)
+        val muted = Color.rgb(151, 168, 188)
 
         window.statusBarColor = bg
         window.navigationBarColor = bg
@@ -162,84 +161,83 @@ class MainActivity : Activity() {
         val shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bg)
-            setPadding(dp(16), dp(12), dp(16), dp(10))
+            setPadding(dp(16), dp(10), dp(16), dp(12))
         }
         setContentView(shell)
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(4), dp(2), dp(12))
+            setPadding(0, dp(4), 0, dp(12))
         }
-        val brand = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        brand.addView(text("NYX", 22, accent, true))
-        brand.addView(text("VOICE TRANSLATOR  /  EDGE", 9, muted, true))
+        val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        brand.addView(text("NYX", 23, accent, true))
+        brand.addView(text("OFFLINE TRANSLATOR", 9, muted, true))
         header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
-        val offlineLabel = text("●  OFFLINE", 10, accent, true).apply {
-            setPadding(dp(10), dp(7), dp(10), dp(7))
-            background = roundedBackground(surface)
-        }
-        header.addView(offlineLabel)
+        header.addView(text("ОФЛАЙН", 10, accent, true).apply {
+            setPadding(dp(11), dp(7), dp(11), dp(7))
+            background = roundedBackground(surface, dp(14))
+        })
         shell.addView(header)
+
+        languagePairButton = actionButton("Пара: RU  ↔  ES-AR", ::toggleLanguagePair).apply {
+            textSize = 14f
+            setTextColor(bg)
+            background = roundedBackground(accent, dp(13))
+        }
+        shell.addView(languagePairButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(46)
+        ).apply { bottomMargin = dp(8) })
+
+        directionView = actionButton("Я говорю: Русский  →  Español (Argentina)", ::toggleDirection).apply {
+            textSize = 14f
+            setTextColor(white)
+            background = roundedBackground(surface, dp(13), Color.rgb(52, 69, 87))
+        }
+        shell.addView(directionView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+        ).apply { bottomMargin = dp(8) })
+
+        statusView = panelText("Готов к разговору")
+        statusView.textSize = 12f
+        statusView.setTextColor(accent)
+        shell.addView(statusView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, -2
+        ).apply { bottomMargin = dp(8) })
 
         val scroll = ScrollView(this).apply {
             isFillViewport = false
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             clipToPadding = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         }
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(2), 0, dp(16))
+            setPadding(0, 0, 0, dp(12))
         }
         scroll.addView(body)
         shell.addView(scroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
         ))
 
-        languagePairButton = actionButton("RU  ↔  ES-AR", ::toggleLanguagePair).apply {
-            textSize = 13f
-            setTextColor(bg)
-            background = roundedBackground(accent, dp(14))
-        }
-        body.addView(languagePairButton, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(46)
-        ).apply { bottomMargin = dp(10) })
-
-        directionView = text("РУССКИЙ  →  ARGENTINA", 15, white, true).apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(13), dp(12), dp(13))
-            background = roundedBackground(surface, dp(14), Color.rgb(47, 63, 79))
-        }
-        body.addView(directionView, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, -2
-        ).apply { bottomMargin = dp(7) })
-        body.addView(actionButton("Поменять направление  ⇄", ::toggleDirection))
-
-        statusView = panelText("Готов к разговору")
-        statusView.textSize = 12f
-        statusView.setTextColor(accent)
-        body.addView(statusView)
-
         sourceLabelView = text("ОРИГИНАЛ · РУССКИЙ", 10, muted, true).apply {
-            setPadding(dp(2), dp(12), 0, dp(5))
+            setPadding(dp(2), dp(8), 0, dp(5))
         }
         body.addView(sourceLabelView)
+
         inputView = EditText(this).apply {
             setTextColor(white)
-            setHintTextColor(Color.rgb(111, 128, 149))
-            hint = "Скажи фразу или введи текст…"
+            setHintTextColor(Color.rgb(115, 132, 151))
+            hint = "Говори или введи текст…"
             textSize = 18f
             minLines = 3
-            maxLines = 6
+            maxLines = 5
             gravity = Gravity.TOP or Gravity.START
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
-            setPadding(dp(15), dp(14), dp(15), dp(14))
-            background = roundedBackground(panel, dp(14), Color.rgb(42, 56, 72))
+            setPadding(dp(14), dp(13), dp(14), dp(13))
+            background = roundedBackground(surface, dp(13), Color.rgb(48, 64, 82))
         }
         body.addView(inputView, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, -2
@@ -248,18 +246,18 @@ class MainActivity : Activity() {
         body.addView(actionButton("ПЕРЕВЕСТИ ТЕКСТ", ::translateAndSpeak).apply {
             textSize = 13f
             setTextColor(bg)
-            background = roundedBackground(accent, dp(13))
+            background = roundedBackground(accent, dp(12))
         }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
-        ).apply { bottomMargin = dp(13) })
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
+        ).apply { bottomMargin = dp(12) })
 
         body.addView(text("ПЕРЕВОД", 10, muted, true).apply {
             setPadding(dp(2), dp(2), 0, dp(5))
         })
-        outputView = text("Здесь появится перевод", 24, white, true).apply {
-            setPadding(dp(16), dp(18), dp(16), dp(18))
-            background = roundedBackground(surface, dp(14), Color.rgb(47, 63, 79))
-            minHeight = dp(108)
+        outputView = text("Перевод появится здесь", 22, white, true).apply {
+            setPadding(dp(14), dp(16), dp(14), dp(16))
+            background = roundedBackground(surface, dp(13), Color.rgb(48, 64, 82))
+            minHeight = dp(112)
             gravity = Gravity.CENTER_VERTICAL
         }
         body.addView(outputView, LinearLayout.LayoutParams(
@@ -270,162 +268,108 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val repeatButton = actionButton("Озвучить ещё раз", ::speakCurrentTranslation)
-        resultActions.addView(repeatButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
-            rightMargin = dp(6)
-        })
-        val clearButton = actionButton("Очистить", ::clearConversation)
-        resultActions.addView(clearButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
-            leftMargin = dp(6)
-        })
+        resultActions.addView(actionButton("Озвучить", ::speakCurrentTranslation),
+            LinearLayout.LayoutParams(0, dp(42), 1f).apply { rightMargin = dp(5) })
+        resultActions.addView(actionButton("Очистить", ::clearConversation),
+            LinearLayout.LayoutParams(0, dp(42), 1f).apply { leftMargin = dp(5) })
         body.addView(resultActions)
 
-        section(body, "ПОВЕДЕНИЕ РАЗГОВОРА")
-        voiceOutputCheckBox = CheckBox(this).apply {
-            text = "Озвучивать перевод автоматически"
-            setTextColor(white)
-            textSize = 13f
-            buttonTintList = android.content.res.ColorStateList.valueOf(accent)
-            isChecked = diagnostics.saved("speak_translation", "true").toBoolean()
-            setOnCheckedChangeListener { _, checked ->
-                diagnostics.save("speak_translation", checked.toString())
-                setStatus(if (checked) "Автоматическая озвучка включена" else "Только текст, без автоматической озвучки")
-            }
-        }
-        body.addView(voiceOutputCheckBox)
-
-        continuousModeCheckBox = CheckBox(this).apply {
-            text = "Hands-free: слушать следующую реплику"
-            setTextColor(white)
-            textSize = 13f
-            buttonTintList = android.content.res.ColorStateList.valueOf(accent)
-            isChecked = diagnostics.saved("continuous_listening", "false").toBoolean()
-            setOnCheckedChangeListener { _, checked ->
-                diagnostics.save("continuous_listening", checked.toString())
-                setStatus(if (checked) {
-                    "Hands-free включён. Направление между репликами не меняется автоматически."
-                } else {
-                    "Hands-free выключен"
-                })
-            }
-        }
-        body.addView(continuousModeCheckBox)
-
-        body.addView(text(
-            "Потоковый текст появляется во время речи для ES-AR и EN. Русская модель пока выдаёт результат после паузы. Шумоподавление ещё не подключено.",
-            11, muted, false
-        ).apply { setPadding(dp(2), dp(5), dp(2), dp(8)) })
-
-        body.addView(actionButton("МОДЕЛИ И ДИАГНОСТИКА  +", ::toggleDebugPanel).apply {
+        body.addView(actionButton("Настройки и диагностика  ▾", ::toggleDebugPanel).apply {
             textSize = 12f
         }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(46)
-        ).apply { topMargin = dp(8) })
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(42)
+        ).apply { topMargin = dp(12) })
 
         debugContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setPadding(dp(12), dp(6), dp(12), dp(12))
-            background = roundedBackground(surface, dp(14), Color.rgb(47, 63, 79))
+            setPadding(dp(11), dp(8), dp(11), dp(10))
+            background = roundedBackground(surface, dp(13), Color.rgb(48, 64, 82))
         }
         body.addView(debugContainer)
 
-        section(debugContainer, "СИСТЕМА И ПАМЯТЬ")
-        reportView = panelText("")
-        debugContainer.addView(reportView)
-        debugContainer.addView(actionButton("Обновить показатели памяти", ::refreshReport))
+        voiceOutputCheckBox = CheckBox(this).apply {
+            text = "Автоматически озвучивать перевод"
+            textSize = 13f
+            setTextColor(white)
+            buttonTintList = android.content.res.ColorStateList.valueOf(accent)
+            isChecked = diagnostics.saved("speak_translation", "true").toBoolean()
+            setOnCheckedChangeListener { _, checked ->
+                diagnostics.save("speak_translation", checked.toString())
+                setStatus(if (checked) "Автоозвучка включена" else "Автоозвучка выключена")
+            }
+        }
+        debugContainer.addView(voiceOutputCheckBox)
 
-        section(debugContainer, "ИСПАНСКИЙ ASR · ES-AR")
-        asrInfoView = panelText("Модель не загружена")
+        continuousModeCheckBox = CheckBox(this).apply {
+            text = "Автоматически слушать следующую реплику"
+            textSize = 13f
+            setTextColor(white)
+            buttonTintList = android.content.res.ColorStateList.valueOf(accent)
+            isChecked = diagnostics.saved("continuous_listening", "false").toBoolean()
+            setOnCheckedChangeListener { _, checked ->
+                diagnostics.save("continuous_listening", checked.toString())
+                setStatus(if (checked) "Повторное прослушивание включено" else "Повторное прослушивание выключено")
+                if (!checked) stopVoiceSessionService()
+            }
+        }
+        debugContainer.addView(continuousModeCheckBox)
+        debugContainer.addView(panelText(
+            "При первом использовании нужен интернет для загрузки речевой и переводческой моделей. После загрузки перевод работает на устройстве."
+        ))
+
+        section(debugContainer, "РАСПОЗНАВАНИЕ")
+        asrInfoView = panelText("ES-AR: модель ещё не загружена")
         debugContainer.addView(asrInfoView)
-        debugContainer.addView(actionButton("Загрузить испанский ASR", { prepareSpanishAsr() }))
-        asrResultView = panelText("ASR ещё не проверялся")
+        asrResultView = panelText("Последнее распознавание ES-AR: нет данных")
         debugContainer.addView(asrResultView)
-        micResultView = panelText("Микрофон ещё не проверялся")
-        debugContainer.addView(micResultView)
-        debugContainer.addView(actionButton("Удалить скачанную ASR-модель", ::confirmModelCleanup))
-
-        section(debugContainer, "РУССКИЙ ASR")
-        russianAsrInfoView = panelText("Модель не загружена")
+        russianAsrInfoView = panelText("Русская модель ещё не загружена")
         debugContainer.addView(russianAsrInfoView)
-        russianAsrResultView = panelText(
-            diagnostics.saved("ru_asr_run_result", "Русский ASR ещё не проверялся")
-        )
+        russianAsrResultView = panelText("Последнее распознавание RU: нет данных")
         debugContainer.addView(russianAsrResultView)
-        debugContainer.addView(actionButton("Загрузить русскую ASR-модель", { prepareRussianAsr() }))
-        debugContainer.addView(actionButton("Удалить русскую ASR-модель", ::confirmRussianModelCleanup))
-
-        section(debugContainer, "АНГЛИЙСКИЙ ASR")
-        englishAsrInfoView = panelText("English Zipformer не загружен")
+        englishAsrInfoView = panelText("English-модель ещё не загружена")
         debugContainer.addView(englishAsrInfoView)
-        debugContainer.addView(actionButton("Загрузить English ASR", { prepareEnglishAsr() }))
-        debugContainer.addView(actionButton("Удалить English ASR", ::confirmEnglishModelCleanup))
-
-        section(debugContainer, "SILERO VAD")
-        vadInfoView = panelText("Silero VAD не загружен")
+        vadInfoView = panelText("Автозавершение по уровню микрофона. Silero VAD не обязателен.")
         debugContainer.addView(vadInfoView)
-        debugContainer.addView(actionButton("Загрузить Silero VAD", { prepareVad() }))
-        debugContainer.addView(actionButton("Удалить Silero VAD", ::confirmVadCleanup))
+        micResultView = panelText("Уровень микрофона ещё не измерялся")
+        debugContainer.addView(micResultView)
+        debugContainer.addView(actionButton("Проверить микрофон", ::startMicrophoneTest))
 
-        section(debugContainer, "SUPERTONIC 3 · TTS")
-        neuralTtsInfoView = panelText("Supertonic 3 не загружен. Поддерживает RU / EN / ES, но не гарантирует аргентинский акцент.")
+        section(debugContainer, "ОЗВУЧИВАНИЕ")
+        neuralTtsInfoView = panelText("Автономный голос загружается при первой озвучке")
         debugContainer.addView(neuralTtsInfoView)
-        debugContainer.addView(actionButton("Загрузить Supertonic 3", { prepareSupertonicTts() }))
-        ttsInfoView = panelText("Проверка системного Android TTS…")
+        ttsInfoView = panelText("Проверка системного голоса…")
         debugContainer.addView(ttsInfoView)
         ttsResultView = panelText(ttsResult)
         debugContainer.addView(ttsResultView)
-        debugContainer.addView(actionButton("Проверить озвучивание", ::runTtsTest))
-        debugContainer.addView(actionButton("Удалить Supertonic 3", ::confirmSupertonicCleanup))
 
-        section(debugContainer, "ПЕРЕВОД")
-        debugContainer.addView(panelText(
-            "Сейчас: ML Kit on-device после скачивания языковых пакетов. Прямой OPUS/Marian RU ↔ ES-AR ещё не встроен."
-        ))
-        debugContainer.addView(actionButton("Подготовить текущую пару перевода", ::prepareTranslation))
-        debugContainer.addView(actionButton("Удалить языковые пакеты RU / ES / EN", ::confirmTranslationCleanup))
-
-        section(debugContainer, "ДИАГНОСТИЧЕСКИЙ ОТЧЁТ")
+        section(debugContainer, "ПАМЯТЬ И ОТЧЁТ")
+        reportView = panelText("")
+        debugContainer.addView(reportView)
         cpuResultView = panelText("CPU benchmark не запускался")
         debugContainer.addView(cpuResultView)
-        debugContainer.addView(actionButton("Проверить микрофон", ::startMicrophoneTest))
-        debugContainer.addView(actionButton("Поделиться диагностикой", ::shareReport))
+        debugContainer.addView(actionButton("Обновить отчёт", ::refreshReport))
+        debugContainer.addView(actionButton("Подготовить языковые пакеты перевода", ::prepareTranslation))
         debugContainer.addView(actionButton("Скопировать диагностику", ::copyReport))
+        debugContainer.addView(actionButton("Поделиться диагностикой", ::shareReport))
 
         val footer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(8), 0, 0)
         }
-        val directions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        voiceInputButton = actionButton("Я говорю RU", { startVoiceTranslationFrom(true) }).apply {
-            textSize = 13f
+        voiceInputButton = actionButton("НАЧАТЬ ГОВОРИТЬ", {
+            startVoiceTranslationFrom(sourceIsRussian)
+        }).apply {
+            textSize = 15f
             setTextColor(bg)
-            background = roundedBackground(accent, dp(14))
+            background = roundedBackground(accent, dp(15))
+            minHeight = dp(66)
         }
-        directions.addView(voiceInputButton, LinearLayout.LayoutParams(0, dp(58), 1f).apply {
-            rightMargin = dp(5)
-        })
-        reverseVoiceInputButton = actionButton("Собеседник ES-AR", { startVoiceTranslationFrom(false) }).apply {
-            textSize = 13f
-            setTextColor(white)
-            background = roundedBackground(panel, dp(14), Color.rgb(64, 81, 100))
-        }
-        directions.addView(reverseVoiceInputButton, LinearLayout.LayoutParams(0, dp(58), 1f).apply {
-            leftMargin = dp(5)
-        })
-        footer.addView(directions)
-
-        stopButton = actionButton("СТОП  /  ПРЕРВАТЬ", ::stopCurrentTurn).apply {
-            textSize = 11f
-            setTextColor(Color.rgb(255, 176, 176))
-            background = roundedBackground(Color.rgb(62, 31, 38), dp(12), Color.rgb(113, 57, 67))
-        }
-        footer.addView(stopButton, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(40)
-        ).apply { topMargin = dp(7) })
+        reverseVoiceInputButton = voiceInputButton
+        stopButton = voiceInputButton
+        footer.addView(voiceInputButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(66)
+        ))
         shell.addView(footer)
         updateDirectionUi()
     }
@@ -541,9 +485,9 @@ class MainActivity : Activity() {
     private fun updateDirectionUi() {
         if (!::directionView.isInitialized) return
         languagePairButton.text = if (currentLanguagePair == "ru-es") {
-            "Языковая пара: RU ↔ ES-AR"
+            "Пара: RU  ↔  ES-AR"
         } else {
-            "Языковая пара: RU ↔ EN"
+            "Пара: RU  ↔  EN"
         }
         val source = when (sourceLanguageCode()) {
             "ru" -> "Русский"
@@ -555,25 +499,19 @@ class MainActivity : Activity() {
             "en" -> "English"
             else -> "Español (Argentina)"
         }
-        directionView.text = "$source  →  $target"
-        sourceLabelView.text = "Исходный текст ($source)"
-        val partnerLanguage = if (currentLanguagePair == "ru-es") "ES-AR" else "EN"
-        voiceInputButton.text = if (voiceCaptureActive && sourceIsRussian) "СЛУШАЮ RU…" else "Я ГОВОРЮ RU"
-        reverseVoiceInputButton.text = if (voiceCaptureActive && !sourceIsRussian) "СЛУШАЮ $partnerLanguage…" else "СОБЕСЕДНИК $partnerLanguage"
+        directionView.text = "Я говорю: $source  →  $target   ⇄"
+        sourceLabelView.text = "ОРИГИНАЛ · $source"
+        voiceInputButton.text = if (voiceCaptureActive) {
+            "СЛУШАЮ…  НАЖМИ, ЧТОБЫ ОСТАНОВИТЬ"
+        } else {
+            "НАЧАТЬ ГОВОРИТЬ · $source"
+        }
         voiceInputButton.isEnabled = true
-        reverseVoiceInputButton.isEnabled = true
+        voiceInputButton.setTextColor(Color.rgb(10, 14, 20))
         voiceInputButton.background = roundedBackground(
-            if (sourceIsRussian) Color.rgb(116, 238, 207) else Color.rgb(27, 36, 49),
-            dp(14),
-            if (sourceIsRussian) Color.rgb(116, 238, 207) else Color.rgb(64, 81, 100),
+            if (voiceCaptureActive) Color.rgb(255, 190, 112) else Color.rgb(116, 238, 207),
+            dp(15),
         )
-        reverseVoiceInputButton.background = roundedBackground(
-            if (!sourceIsRussian) Color.rgb(116, 238, 207) else Color.rgb(27, 36, 49),
-            dp(14),
-            if (!sourceIsRussian) Color.rgb(116, 238, 207) else Color.rgb(64, 81, 100),
-        )
-        reverseVoiceInputButton.setTextColor(if (!sourceIsRussian) Color.rgb(10, 14, 20) else Color.rgb(239, 245, 250))
-        voiceInputButton.setTextColor(if (sourceIsRussian) Color.rgb(10, 14, 20) else Color.rgb(239, 245, 250))
     }
 
     private fun toggleDebugPanel() {
@@ -839,20 +777,14 @@ class MainActivity : Activity() {
         inputView.setText("")
         startVoiceSessionService()
         updateDirectionUi()
-        setStatus("Подготовка распознавания…")
-        prepareVad {
-            if (turnId != activeTurnId) {
+        setStatus("Подготовка распознавания " + sourceLanguageName() + "…")
+        prepareSourceAsr(sourceCode) {
+            if (turnId == activeTurnId) {
+                startVoiceSessionService()
+                beginVadCapture(sourceCode, turnId)
+            } else {
                 voiceCaptureActive = false
                 updateDirectionUi()
-                return@prepareVad
-            }
-            prepareSourceAsr(sourceCode) {
-                if (turnId == activeTurnId) {
-                    beginVadCapture(sourceCode, turnId)
-                } else {
-                    voiceCaptureActive = false
-                    updateDirectionUi()
-                }
             }
         }
     }
@@ -876,13 +808,17 @@ class MainActivity : Activity() {
         worker.execute {
             try {
                 if (turnId != activeTurnId) return@execute
-                val captured = captureSpeechWithVad(language = language, onPartialText = { partial ->
+                val captured = captureSpeech(language, onPartialText = { partial ->
                     mainHandler.post {
                         if (turnId == activeTurnId && partial.isNotBlank()) {
                             inputView.setText(partial)
                             inputView.setSelection(inputView.text.length)
-                            setStatus("Распознавание в реальном времени: " + partial.takeLast(72))
+                            setStatus("Распознано: " + partial.takeLast(64))
                         }
+                    }
+                }, onAudioLevel = { level ->
+                    mainHandler.post {
+                        if (turnId == activeTurnId && voiceCaptureActive) setStatus(level)
                     }
                 })
                 val pcm = captured.pcm
@@ -899,16 +835,8 @@ class MainActivity : Activity() {
                 )
                 val result = when (language) {
                     "ru" -> russianAsrEngine.transcribe(pcm)
-                    "es" -> {
-                        val liveText = captured.streamingText
-                        if (!liveText.isNullOrBlank()) liveResult(liveText)
-                        else asrEngine.transcribe(pcm)
-                    }
-                    "en" -> {
-                        val liveText = captured.streamingText
-                        if (!liveText.isNullOrBlank()) liveResult(liveText)
-                        else englishAsrEngine.transcribe(pcm)
-                    }
+                    "es" -> asrEngine.transcribe(pcm)
+                    "en" -> englishAsrEngine.transcribe(pcm)
                     else -> error("Unsupported ASR language: " + language)
                 }
                 val metric = buildString {
@@ -922,7 +850,8 @@ class MainActivity : Activity() {
                 diagnostics.saveLong("asr_" + language + "_inference_ms", result.inferenceMs)
                 diagnostics.saveDouble("asr_" + language + "_rtf", result.rtf)
                 diagnostics.event("VOICE_SOURCE " + language + " chars=" + result.text.length +
-                    " inference_ms=" + result.inferenceMs)
+                    " inference_ms=" + result.inferenceMs +
+                    " live_preview_chars=" + (captured.streamingText?.length ?: 0))
                 mainHandler.post {
                     if (turnId != activeTurnId) {
                         voiceCaptureActive = false
@@ -973,112 +902,237 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun captureSpeechWithVad(
+    private fun captureSpeech(
         language: String,
         onPartialText: (String) -> Unit = {},
+        onAudioLevel: (String) -> Unit = {},
         noSpeechTimeoutMs: Long = 8_000L,
-        maxDurationMs: Long = 15_000L,
+        maxDurationMs: Long = 20_000L,
     ): CapturedSpeech {
         val sampleRate = 16_000
-        val spanishStream = if (language == "es") asrEngine.createStreamingSession() else null
-        val englishStream = if (language == "en") englishAsrEngine.createStreamingSession() else null
-        var finalStreamingText: String? = null
+        val blockSamples = 512
+        val minBytes = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        require(minBytes > 0) { "Телефон не поддерживает запись 16 kHz mono: $minBytes" }
+
+        fun createRecorder(source: Int): AudioRecord? {
+            val candidate = try {
+                AudioRecord(
+                    source,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBytes * 2, blockSamples * 2 * 8),
+                )
+            } catch (_: Exception) {
+                return null
+            }
+            if (candidate.state != AudioRecord.STATE_INITIALIZED) {
+                candidate.release()
+                return null
+            }
+            return candidate
+        }
+
+        val recorder = createRecorder(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            ?: createRecorder(MediaRecorder.AudioSource.MIC)
+            ?: error("Android не смог открыть микрофон. Проверь разрешение и переключатель конфиденциальности микрофона.")
+
+        var spanishStream = if (language == "es") {
+            runCatching { asrEngine.createStreamingSession() }.getOrElse {
+                diagnostics.recordFailure("ES_STREAM_CREATE", it)
+                null
+            }
+        } else null
+        var englishStream = if (language == "en") {
+            runCatching { englishAsrEngine.createStreamingSession() }.getOrElse {
+                diagnostics.recordFailure("EN_STREAM_CREATE", it)
+                null
+            }
+        } else null
+
+        val preRoll = java.util.ArrayDeque<ShortArray>()
+        val audioFrames = ArrayList<ShortArray>()
+        var preRollSamples = 0
+        var speechStarted = false
+        var speechSamples = 0L
+        var silenceSamples = 0L
+        var maxRms = 0.0
+        var maxPeak = 0
+        var streamingText = ""
         var streamingInferenceMs = 0L
-        var lastPartial = ""
-        val vad = vadEngine.get()
-        val minimumBytes = AudioRecord.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-        )
-        if (minimumBytes <= 0) error("AudioRecord unsupported: " + minimumBytes)
-        val recorder = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            maxOf(minimumBytes * 2, 512 * 2 * 4),
-        )
-        val segments = ArrayList<FloatArray>()
-        var totalSamples = 0
-        var heardSpeech = false
+        var lastLevelUpdate = 0L
         val started = SystemClock.elapsedRealtime()
-        vad.reset()
-        try {
-            if (recorder.state != AudioRecord.STATE_INITIALIZED) error("Microphone failed to initialize")
-            recorder.startRecording()
-            val block = ShortArray(512)
-            while (!stopVoiceCaptureRequested &&
-                SystemClock.elapsedRealtime() - started < maxDurationMs
-            ) {
-                val count = recorder.read(block, 0, block.size, AudioRecord.READ_BLOCKING)
-                if (count < 0) error("AudioRecord.read failed: " + count)
-                if (count == 0) continue
-                val samples = FloatArray(count) { block[it] / 32768.0f }
-                val decodeStarted = SystemClock.elapsedRealtimeNanos()
+        val silenceLimitSamples = sampleRate * 9L / 10L
+        val preRollLimitSamples = sampleRate / 5
+        val speechThresholdRms = 180.0
+        val speechThresholdPeak = 700
+
+        fun feedStreaming(frame: ShortArray) {
+            if (language != "es" && language != "en") return
+            val floats = FloatArray(frame.size) { frame[it] / 32768.0f }
+            val decodeStarted = SystemClock.elapsedRealtimeNanos()
+            try {
                 val partial = when (language) {
-                    "es" -> spanishStream?.accept(samples).orEmpty()
-                    "en" -> englishStream?.accept(samples).orEmpty()
+                    "es" -> spanishStream?.accept(floats).orEmpty()
+                    "en" -> englishStream?.accept(floats).orEmpty()
                     else -> ""
                 }
                 streamingInferenceMs +=
                     (SystemClock.elapsedRealtimeNanos() - decodeStarted) / 1_000_000L
-                if (partial.isNotBlank() && partial != lastPartial) {
-                    lastPartial = partial
+                if (partial.isNotBlank() && partial != streamingText) {
+                    streamingText = partial
                     onPartialText(partial)
                 }
-                vad.acceptWaveform(samples)
-                if (vad.isSpeechDetected()) heardSpeech = true
-                while (!vad.empty()) {
-                    val speech = vad.front().samples
-                    vad.pop()
-                    if (speech.isNotEmpty()) {
-                        segments += speech
-                        totalSamples += speech.size
+            } catch (error: Throwable) {
+                diagnostics.recordFailure(language.uppercase(Locale.ROOT) + "_STREAM_DECODE", error)
+                try { spanishStream?.close() } catch (_: Exception) {}
+                try { englishStream?.close() } catch (_: Exception) {}
+                spanishStream = null
+                englishStream = null
+            }
+        }
+
+        try {
+            recorder.startRecording()
+            if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                error("Android не перевёл микрофон в режим записи")
+            }
+            diagnostics.event("MIC_CAPTURE_STARTED source=" + recorder.audioSource +
+                " sample_rate=" + sampleRate + " min_buffer_bytes=" + minBytes)
+
+            val block = ShortArray(blockSamples)
+            while (!stopVoiceCaptureRequested &&
+                SystemClock.elapsedRealtime() - started < maxDurationMs
+            ) {
+                val count = recorder.read(block, 0, block.size, AudioRecord.READ_BLOCKING)
+                if (count == AudioRecord.ERROR_DEAD_OBJECT) {
+                    error("Микрофон отключился во время записи (ERROR_DEAD_OBJECT)")
+                }
+                if (count == AudioRecord.ERROR_INVALID_OPERATION ||
+                    count == AudioRecord.ERROR_BAD_VALUE
+                ) {
+                    error("Ошибка чтения микрофона: $count")
+                }
+                if (count < 0) error("AudioRecord.read завершился с кодом $count")
+                if (count == 0) continue
+
+                val frame = block.copyOf(count)
+                var sumSquares = 0.0
+                var peak = 0
+                for (sample in frame) {
+                    val value = sample.toInt()
+                    val absolute = kotlin.math.abs(value)
+                    if (absolute > peak) peak = absolute
+                    sumSquares += value.toDouble() * value.toDouble()
+                }
+                val rms = if (frame.isNotEmpty()) sqrt(sumSquares / frame.size) else 0.0
+                if (rms > maxRms) maxRms = rms
+                if (peak > maxPeak) maxPeak = peak
+                val dbfs = if (rms > 0.0) 20.0 * log10(rms / 32768.0) else -120.0
+                val speechLike = rms >= speechThresholdRms || peak >= speechThresholdPeak
+
+                if (!speechStarted) {
+                    preRoll.addLast(frame)
+                    preRollSamples += frame.size
+                    while (preRollSamples > preRollLimitSamples && preRoll.isNotEmpty()) {
+                        preRollSamples -= preRoll.removeFirst().size
+                    }
+                    if (speechLike) {
+                        speechStarted = true
+                        while (preRoll.isNotEmpty()) {
+                            val saved = preRoll.removeFirst()
+                            audioFrames.add(saved)
+                            feedStreaming(saved)
+                        }
+                        speechSamples = frame.size.toLong()
+                        preRollSamples = 0
+                        onAudioLevel("Речь обнаружена · уровень " + "%.1f".format(Locale.US, dbfs) + " dBFS")
+                    }
+                } else {
+                    audioFrames.add(frame)
+                    feedStreaming(frame)
+                    if (speechLike) {
+                        speechSamples += frame.size
+                        silenceSamples = 0L
+                    } else {
+                        silenceSamples += frame.size
                     }
                 }
-                if (totalSamples > 0) break
-                if (!heardSpeech && SystemClock.elapsedRealtime() - started >= noSpeechTimeoutMs) {
-                    error("Речь не обнаружена за 8 секунд. Начни говорить сразу после нажатия.")
+
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastLevelUpdate >= 350L) {
+                    lastLevelUpdate = now
+                    val label = if (speechStarted) {
+                        "Слушаю речь · уровень " + "%.1f".format(Locale.US, dbfs) + " dBFS"
+                    } else {
+                        "Микрофон активен · скажи фразу · " + "%.1f".format(Locale.US, dbfs) + " dBFS"
+                    }
+                    onAudioLevel(label)
+                    diagnostics.save("last_mic_level", label)
+                }
+
+                if (speechStarted &&
+                    speechSamples >= sampleRate / 4L &&
+                    silenceSamples >= silenceLimitSamples
+                ) break
+
+                if (!speechStarted &&
+                    SystemClock.elapsedRealtime() - started >= noSpeechTimeoutMs
+                ) {
+                    error(
+                        "Микрофон получает слишком тихий сигнал. Максимум: " +
+                            "%.0f".format(Locale.US, maxRms) + " RMS, peak " + maxPeak +
+                            ". Проверь системный доступ к микрофону и говори ближе к телефону."
+                    )
                 }
             }
-            if (vad.isSpeechDetected() || stopVoiceCaptureRequested) {
-                vad.flush()
-            }
-            while (!vad.empty()) {
-                val speech = vad.front().samples
-                vad.pop()
-                if (speech.isNotEmpty()) {
-                    segments += speech
-                    totalSamples += speech.size
-                }
-            }
-            val finishStarted = SystemClock.elapsedRealtimeNanos()
-            finalStreamingText = when (language) {
-                "es" -> spanishStream?.finish()
-                "en" -> englishStream?.finish()
-                else -> null
-            }
-            streamingInferenceMs +=
-                (SystemClock.elapsedRealtimeNanos() - finishStarted) / 1_000_000L
         } finally {
             try {
                 if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
             } catch (_: Exception) {
             }
             recorder.release()
-            spanishStream?.close()
-            englishStream?.close()
         }
-        if (totalSamples == 0) error("VAD не выделил речевой сегмент")
+
+        try {
+            val finishStarted = SystemClock.elapsedRealtimeNanos()
+            val finalText = when (language) {
+                "es" -> spanishStream?.finish()
+                "en" -> englishStream?.finish()
+                else -> null
+            }
+            streamingInferenceMs +=
+                (SystemClock.elapsedRealtimeNanos() - finishStarted) / 1_000_000L
+            if (!finalText.isNullOrBlank()) streamingText = finalText
+        } catch (error: Throwable) {
+            diagnostics.recordFailure("STREAM_FINISH", error)
+        } finally {
+            try { spanishStream?.close() } catch (_: Exception) {}
+            try { englishStream?.close() } catch (_: Exception) {}
+        }
+
+        if (!speechStarted || speechSamples < sampleRate / 4L || audioFrames.isEmpty()) {
+            error("Речь не обнаружена. Максимальный уровень микрофона: " +
+                "%.0f".format(Locale.US, maxRms) + " RMS / peak " + maxPeak)
+        }
+
+        val totalSamples = audioFrames.sumOf { it.size }
         val output = ShortArray(totalSamples)
         var offset = 0
-        for (segment in segments) {
-            for (sample in segment) {
-                output[offset++] = (sample.coerceIn(-1.0f, 1.0f) * 32767.0f).toInt().toShort()
-            }
+        for (frame in audioFrames) {
+            frame.copyInto(output, offset)
+            offset += frame.size
         }
-        return CapturedSpeech(output, finalStreamingText, streamingInferenceMs)
+        micResult = "Записано " + output.size + " samples / " +
+            (output.size * 1000L / sampleRate) + " ms; max RMS=" +
+            "%.0f".format(Locale.US, maxRms) + "; peak=" + maxPeak
+        diagnostics.save("mic_result", micResult)
+        diagnostics.event("MIC_CAPTURE_DONE " + micResult)
+        return CapturedSpeech(output, streamingText, streamingInferenceMs)
     }
 
     private fun confirmTranslationCleanup() {

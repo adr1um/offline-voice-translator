@@ -241,7 +241,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: benchmark-${{ github.run_number }}
-          name: Nyx Translator 0.7.0 · live ES/EN ASR + foreground voice session
+          name: Nyx Translator 0.8.0 · stable microphone capture + simplified UI
           prerelease: true
           generate_release_notes: true
           fail_on_unmatched_files: true
