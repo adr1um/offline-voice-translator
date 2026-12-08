@@ -691,7 +691,10 @@ class MainActivity : Activity() {
                     }
                 }
                 override fun onError(id: String?) {
-                    mainHandler.post { setStatus("Системный es-AR TTS завершился ошибкой") }
+                    mainHandler.post {
+                        setStatus("Системный es-AR TTS завершился ошибкой")
+                        stopVoiceSessionService()
+                    }
                 }
             })
             if (engine.speak(value, TextToSpeech.QUEUE_FLUSH, null, utteranceId) == TextToSpeech.ERROR) {
@@ -1129,6 +1132,7 @@ class MainActivity : Activity() {
                     voiceCaptureActive = false
                     updateDirectionUi()
                     setStatus("Не удалось загрузить Silero VAD")
+                    stopVoiceSessionService()
                 }
             }
         }
@@ -1167,6 +1171,7 @@ class MainActivity : Activity() {
                     neuralTtsInfoView.text = "Ошибка загрузки Supertonic: " +
                         (error.message ?: error.javaClass.simpleName)
                     setStatus("Не удалось загрузить нейроголос")
+                    stopVoiceSessionService()
                     refreshReport()
                 }
             }
@@ -1211,6 +1216,7 @@ class MainActivity : Activity() {
                     englishAsrInfoView.text = "Ошибка English ASR: " +
                         (error.message ?: error.javaClass.simpleName)
                     setStatus("Не удалось загрузить английскую модель")
+                    stopVoiceSessionService()
                     voiceCaptureActive = false
                     updateDirectionUi()
                     refreshReport()
@@ -1276,6 +1282,7 @@ class MainActivity : Activity() {
                     voiceCaptureActive = false
                     updateDirectionUi()
                     setStatus("Не удалось подготовить ASR-модель")
+                    stopVoiceSessionService()
                     refreshReport()
                 }
             }
@@ -2054,7 +2061,7 @@ class MainActivity : Activity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level < TRIM_MEMORY_RUNNING_LOW || isFinishing || isDestroyed) return
+        if (level < android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || isFinishing || isDestroyed) return
         worker.execute {
             if (!voiceCaptureActive &&
                 (!::continuousModeCheckBox.isInitialized || !continuousModeCheckBox.isChecked)
@@ -2062,7 +2069,7 @@ class MainActivity : Activity() {
                 asrEngine.close()
                 russianAsrEngine.close()
                 englishAsrEngine.close()
-                if (level >= TRIM_MEMORY_COMPLETE) supertonicTtsEngine.close()
+                if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE) supertonicTtsEngine.close()
                 diagnostics.event("MEMORY_TRIM level=" + level)
             }
         }
