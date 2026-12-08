@@ -1486,7 +1486,8 @@ class MainActivity : Activity() {
         diagnostics.event("MIC_CAPTURE_DONE " + micResult)
         return CapturedSpeech(
             output,
-            streamingText.get().ifBlank { finalStreamText }.ifBlank { null },
+            streamingText.get().takeIf { it.isNotBlank() }
+                ?: finalStreamText.takeIf { it.isNotBlank() },
             streamingInferenceMs.get(),
             if (language == "auto") autoDetectedLanguage else language,
         )
