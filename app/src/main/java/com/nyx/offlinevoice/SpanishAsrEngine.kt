@@ -26,7 +26,7 @@ data class AsrResult(
 )
 
 class SpanishAsrEngine {
-    private var recognizer: OnlineRecognizer? = null
+    @Volatile private var recognizer: OnlineRecognizer? = null
     private var modelBytes: Long = 0
 
     fun load(

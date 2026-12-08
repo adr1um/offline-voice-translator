@@ -14,7 +14,7 @@ import java.util.Locale
 
 /** English streaming Zipformer (BPE) for local speech recognition. */
 class EnglishAsrEngine {
-    private var recognizer: OnlineRecognizer? = null
+    @Volatile private var recognizer: OnlineRecognizer? = null
     private var modelBytes: Long = 0L
 
     fun load(

@@ -35,12 +35,16 @@ import android.widget.TextView
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.sqrt
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
+    // Loading models on a separate executor lets AudioRecord start immediately.
+    private val modelLoader = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -56,12 +60,17 @@ class MainActivity : Activity() {
     private var asrRtf = -1.0
     private val asrEngine = SpanishAsrEngine()
     private val russianAsrEngine = RussianAsrEngine()
+    private val russianStreamingAsrEngine = RussianStreamingAsrEngine()
+    private val spokenLanguageIdentifier = SpokenLanguageIdentifierEngine()
     private val englishAsrEngine = EnglishAsrEngine()
     private val vadEngine = VadEngine()
     private val supertonicTtsEngine = SupertonicTtsEngine()
     private val translationEngine = OfflineTranslationEngine()
     private var currentLanguagePair = "ru-es"
     private var sourceIsRussian = true
+    private var autoDetectLanguage = true
+    @Volatile private var autoDetectedLanguage: String? = null
+    @Volatile private var autoDetectionError: String? = null
     @Volatile private var voiceCaptureActive = false
     @Volatile private var stopVoiceCaptureRequested = false
     private var lastTranslatedText = ""
@@ -81,6 +90,7 @@ class MainActivity : Activity() {
         val pcm: ShortArray,
         val streamingText: String?,
         val streamingInferenceMs: Long,
+        val detectedLanguage: String?,
     )
     private lateinit var debugContainer: LinearLayout
     private lateinit var diagnostics: DiagnosticsStore
@@ -115,6 +125,7 @@ class MainActivity : Activity() {
         currentLanguagePair = diagnostics.saved("language_pair", "ru-es")
             .takeIf { it == "ru-es" || it == "ru-en" } ?: "ru-es"
         sourceIsRussian = diagnostics.saved("direction_source_ru", "true").toBoolean()
+        autoDetectLanguage = diagnostics.saved("auto_language_detection", "true").toBoolean()
         continuousModeCheckBox.isChecked =
             diagnostics.saved("continuous_listening", "false").toBoolean()
         updateDirectionUi()
@@ -124,7 +135,7 @@ class MainActivity : Activity() {
                 "%.1f".format(Locale.US, storedModelBytes / 1_048_576.0) +
                 " MiB. Нажми «Загрузить ASR из файлов», повторной загрузки быть не должно."
         }
-        val storedRussianModelBytes = russianAsrEngine.modelDiskBytes(this)
+        val storedRussianModelBytes = russianStreamingAsrEngine.modelDiskBytes(this)
         if (storedRussianModelBytes > 0L) {
             russianAsrInfoView.text = "Русская модель уже на диске: " +
                 "%.1f".format(Locale.US, storedRussianModelBytes / 1_048_576.0) +
@@ -450,14 +461,28 @@ class MainActivity : Activity() {
 
     private fun toggleDirection() {
         invalidateCurrentTurn()
-        sourceIsRussian = !sourceIsRussian
+        when {
+            autoDetectLanguage -> {
+                autoDetectLanguage = false
+                sourceIsRussian = true
+            }
+            sourceIsRussian -> sourceIsRussian = false
+            else -> {
+                autoDetectLanguage = true
+                sourceIsRussian = true
+            }
+        }
+        diagnostics.save("auto_language_detection", autoDetectLanguage.toString())
         diagnostics.save("direction_source_ru", sourceIsRussian.toString())
         updateDirectionUi()
         outputView.text = "Перевод появится здесь"
         lastTranslatedText = ""
-        setStatus("Направление: " + sourceLanguageName() + " → " + targetLanguageName())
+        setStatus(if (autoDetectLanguage) {
+            "Автоопределение включено: русский, аргентинский испанский или английский"
+        } else {
+            "Направление: " + sourceLanguageName() + " → " + targetLanguageName()
+        })
     }
-
     private fun sourceLanguageCode(): String = when {
         sourceIsRussian -> "ru"
         currentLanguagePair == "ru-es" -> "es"
@@ -470,24 +495,26 @@ class MainActivity : Activity() {
         "ru"
     }
 
-    private fun sourceLanguageName(): String = when (sourceLanguageCode()) {
+    private fun sourceLanguageName(): String = if (autoDetectLanguage) {
+        "авто (русский / аргентинский испанский / английский)"
+    } else when (sourceLanguageCode()) {
         "ru" -> "русский"
         "en" -> "английский"
         else -> "аргентинский испанский"
     }
-
-    private fun targetLanguageName(): String = when (targetLanguageCode()) {
+    private fun targetLanguageName(): String = if (autoDetectLanguage) {
+        "автоматически"
+    } else when (targetLanguageCode()) {
         "ru" -> "русский"
         "en" -> "английский"
         else -> "аргентинский испанский"
     }
-
     private fun updateDirectionUi() {
         if (!::directionView.isInitialized) return
         languagePairButton.text = if (currentLanguagePair == "ru-es") {
-            "Пара: RU  ↔  ES-AR"
+            "Перевод с русского: ES-AR"
         } else {
-            "Пара: RU  ↔  EN"
+            "Перевод с русского: EN"
         }
         val source = when (sourceLanguageCode()) {
             "ru" -> "Русский"
@@ -499,10 +526,20 @@ class MainActivity : Activity() {
             "en" -> "English"
             else -> "Español (Argentina)"
         }
-        directionView.text = "Я говорю: $source  →  $target   ⇄"
-        sourceLabelView.text = "ОРИГИНАЛ · $source"
+        directionView.text = if (autoDetectLanguage) {
+            "Автоязык: RU  /  ES-AR  /  EN   ⇄"
+        } else {
+            "Я говорю: $source  →  $target   ⇄"
+        }
+        sourceLabelView.text = if (autoDetectLanguage) {
+            "ОРИГИНАЛ · АВТОЯЗЫК"
+        } else {
+            "ОРИГИНАЛ · $source"
+        }
         voiceInputButton.text = if (voiceCaptureActive) {
             "СЛУШАЮ…  НАЖМИ, ЧТОБЫ ОСТАНОВИТЬ"
+        } else if (autoDetectLanguage) {
+            "НАЧАТЬ ГОВОРИТЬ · АВТОЯЗЫК"
         } else {
             "НАЧАТЬ ГОВОРИТЬ · $source"
         }
@@ -513,7 +550,6 @@ class MainActivity : Activity() {
             dp(15),
         )
     }
-
     private fun toggleDebugPanel() {
         if (!::debugContainer.isInitialized) return
         debugContainer.visibility =
@@ -547,30 +583,32 @@ class MainActivity : Activity() {
     }
 
     private fun translateAndSpeak() {
+        translateAndSpeak(sourceLanguageCode(), targetLanguageCode())
+    }
+
+    private fun translateAndSpeak(source: String, target: String) {
         val original = inputView.text?.toString()?.trim().orEmpty()
         if (original.isBlank()) {
             setStatus("Сначала введи текст или надиктуй фразу")
             return
         }
-        val source = sourceLanguageCode()
-        val target = targetLanguageCode()
         val turnId = activeTurnId + 1L
         activeTurnId = turnId
         diagnostics.save("last_source_text", original)
         setStatus("Подготовка локального перевода…")
         translationEngine.prepare(source, target)
             .addOnSuccessListener {
-                if (turnId != activeTurnId || source != sourceLanguageCode() || target != targetLanguageCode()) return@addOnSuccessListener
+                if (turnId != activeTurnId) return@addOnSuccessListener
                 setStatus("Перевод выполняется на устройстве…")
                 translationEngine.translate(original)
                     .addOnSuccessListener { translated ->
-                        if (turnId != activeTurnId || source != sourceLanguageCode() || target != targetLanguageCode()) return@addOnSuccessListener
+                        if (turnId != activeTurnId) return@addOnSuccessListener
                         lastTranslatedText = translated
                         outputView.text = translated
                         diagnostics.save("last_translation", translated)
                         diagnostics.event("TRANSLATED $source-$target chars=" + original.length)
-                        setStatus("Переведено локально")
                         if (::voiceOutputCheckBox.isInitialized && voiceOutputCheckBox.isChecked) {
+                            setStatus("Переведено локально")
                             speakTranslatedText(translated, target)
                         } else {
                             setStatus("Перевод готов. Автоматическая озвучка выключена.")
@@ -592,6 +630,12 @@ class MainActivity : Activity() {
             }
     }
 
+    private fun targetLanguageForDetectedSource(source: String): String =
+        if (source == "ru") {
+            if (currentLanguagePair == "ru-es") "es" else "en"
+        } else {
+            "ru"
+        }
     private fun speakCurrentTranslation() {
         if (lastTranslatedText.isBlank()) {
             setStatus("Сначала сделай перевод")
@@ -761,7 +805,7 @@ class MainActivity : Activity() {
     private fun startVoiceTranslation() {
         if (voiceCaptureActive) {
             stopVoiceCaptureRequested = true
-            setStatus("Останавливаю запись и завершаю текущую реплику...")
+            setStatus("Завершаю текущую фразу…")
             return
         }
         if (!hasMicrophonePermission()) {
@@ -769,75 +813,279 @@ class MainActivity : Activity() {
             return
         }
 
-        val sourceCode = sourceLanguageCode()
+        val sourceCode = if (autoDetectLanguage) "auto" else sourceLanguageCode()
         val turnId = activeTurnId + 1L
         activeTurnId = turnId
         voiceCaptureActive = true
         stopVoiceCaptureRequested = false
+        autoDetectedLanguage = null
+        autoDetectionError = null
         inputView.setText("")
         startVoiceSessionService()
         updateDirectionUi()
-        setStatus("Подготовка распознавания " + sourceLanguageName() + "…")
-        prepareSourceAsr(sourceCode) {
-            if (turnId == activeTurnId) {
-                startVoiceSessionService()
-                beginVadCapture(sourceCode, turnId)
-            } else {
-                voiceCaptureActive = false
-                updateDirectionUi()
+
+        // Do not wait for an ASR model before opening AudioRecord.
+        if (sourceCode == "auto") {
+            setStatus("Микрофон запускается. Определяю язык во время речи…")
+            prepareLanguageIdentifier()
+        } else {
+            setStatus("Микрофон запускается. Подготавливаю распознавание параллельно…")
+            prepareSourceAsr(sourceCode)
+        }
+        beginVadCapture(sourceCode, turnId)
+    }
+
+    private fun languageDisplayName(language: String): String = when (language) {
+        "ru" -> "Русский"
+        "es" -> "Español (Argentina)"
+        "en" -> "English"
+        else -> language
+    }
+
+    private fun normalizeDetectedLanguage(raw: String): String = when (
+        raw.trim().lowercase(Locale.ROOT).substringBefore('-')
+    ) {
+        "ru", "rus", "russian" -> "ru"
+        "es", "spa", "spanish" -> "es"
+        "en", "eng", "english" -> "en"
+        else -> error("Не удалось определить язык речи: $raw")
+    }
+
+    private fun isAsrLoaded(language: String): Boolean = when (language) {
+        "ru" -> russianStreamingAsrEngine.isLoaded()
+        "es" -> asrEngine.isLoaded()
+        "en" -> englishAsrEngine.isLoaded()
+        else -> false
+    }
+
+    private fun prepareLanguageIdentifier() {
+        if (spokenLanguageIdentifier.isLoaded()) return
+        diagnostics.stage("language_id_load_requested")
+        modelLoader.execute {
+            try {
+                if (!spokenLanguageIdentifier.isLoaded()) {
+                    val result = spokenLanguageIdentifier.load(
+                        context = this,
+                        onProgress = { message ->
+                            diagnostics.event("LANGUAGE_ID_PROGRESS $message")
+                            mainHandler.post {
+                                if (voiceCaptureActive) setStatus(message)
+                            }
+                        },
+                        onStage = { stage -> diagnostics.stage(stage) },
+                    )
+                    diagnostics.save("language_id_load_result", result.modelBytes.toString())
+                    diagnostics.saveLong("language_id_load_ms", result.modelLoadMs)
+                    diagnostics.stage("language_id_ready")
+                }
+            } catch (error: Throwable) {
+                autoDetectionError = error.message ?: error.javaClass.simpleName
+                diagnostics.recordFailure("LANGUAGE_ID_LOAD", error)
+                mainHandler.post {
+                    if (voiceCaptureActive) {
+                        setStatus("Ошибка загрузки автоопределения: " +
+                            (error.message ?: error.javaClass.simpleName))
+                    }
+                }
             }
         }
     }
 
-    private fun prepareSourceAsr(language: String, onReady: () -> Unit) {
+    /** This function is called only on modelLoader, never on the AudioRecord thread. */
+    private fun loadAsrModelBlocking(language: String) {
+        if (isAsrLoaded(language)) return
+        diagnostics.stage(language + "_asr_load_requested")
         when (language) {
-            "ru" -> prepareRussianAsr(onReady)
-            "es" -> prepareSpanishAsr(onReady)
-            "en" -> prepareEnglishAsr(onReady)
-            else -> {
-                voiceCaptureActive = false
-                updateDirectionUi()
-                setStatus("Неизвестный исходный язык: " + language)
+            "ru" -> {
+                asrEngine.close()
+                russianAsrEngine.close()
+                englishAsrEngine.close()
+                supertonicTtsEngine.close()
+                val result = russianStreamingAsrEngine.load(
+                    context = this,
+                    onProgress = { message ->
+                        diagnostics.event("RU_STREAM_ASR_PROGRESS $message")
+                        mainHandler.post { russianAsrInfoView.text = "Русская модель: $message" }
+                    },
+                    onStage = { stage -> diagnostics.stage(stage) },
+                )
+                val summary = "Потоковая модель: " +
+                    "%.1f".format(Locale.US, result.modelBytes / 1_048_576.0) +
+                    " MiB; запуск: " + result.modelLoadMs + " мс"
+                diagnostics.save("ru_stream_asr_load_result", summary)
+                diagnostics.saveLong("ru_stream_asr_load_ms", result.modelLoadMs)
+                mainHandler.post {
+                    russianAsrInfoView.text = "Русская потоковая модель готова\n" + summary
+                }
+            }
+            "es" -> {
+                russianStreamingAsrEngine.close()
+                russianAsrEngine.close()
+                englishAsrEngine.close()
+                supertonicTtsEngine.close()
+                val result = asrEngine.load(
+                    context = this,
+                    onProgress = { message ->
+                        diagnostics.event("ES_ASR_PROGRESS $message")
+                        mainHandler.post { asrInfoView.text = "ES-AR: $message" }
+                    },
+                    onStage = { stage -> diagnostics.stage(stage) },
+                )
+                val summary = "Файлы: " +
+                    "%.1f".format(Locale.US, result.modelBytes / 1_048_576.0) +
+                    " MiB; запуск: " + result.modelLoadMs + " мс"
+                diagnostics.save("es_asr_load_result", summary)
+                diagnostics.saveLong("es_asr_load_ms", result.modelLoadMs)
+                mainHandler.post { asrInfoView.text = "ES-AR готова\n" + summary }
+            }
+            "en" -> {
+                russianStreamingAsrEngine.close()
+                russianAsrEngine.close()
+                asrEngine.close()
+                supertonicTtsEngine.close()
+                val result = englishAsrEngine.load(
+                    context = this,
+                    onProgress = { message ->
+                        diagnostics.event("EN_ASR_PROGRESS $message")
+                        mainHandler.post { englishAsrInfoView.text = message }
+                    },
+                    onStage = { stage -> diagnostics.stage(stage) },
+                )
+                val summary = "Файлы: " +
+                    "%.1f".format(Locale.US, result.modelBytes / 1_048_576.0) +
+                    " MiB; запуск: " + result.modelLoadMs + " мс"
+                diagnostics.save("en_asr_load_result", summary)
+                diagnostics.saveLong("en_asr_load_ms", result.modelLoadMs)
+                mainHandler.post { englishAsrInfoView.text = "English ready\n" + summary }
+            }
+            else -> error("Unsupported ASR language: $language")
+        }
+        diagnostics.stage(language + "_asr_ready")
+    }
+
+    private fun prepareAsrModel(language: String, onReady: (() -> Unit)? = null) {
+        if (isAsrLoaded(language)) {
+            onReady?.invoke()
+            return
+        }
+        setStatus("Подготавливаю " + languageDisplayName(language) +
+            " ASR параллельно с записью…")
+        modelLoader.execute {
+            try {
+                loadAsrModelBlocking(language)
+                mainHandler.post {
+                    if (voiceCaptureActive) setStatus("Распознаватель готов. Запись продолжается.")
+                    refreshReport()
+                    onReady?.invoke()
+                }
+            } catch (error: Throwable) {
+                diagnostics.recordFailure(language.uppercase(Locale.ROOT) + "_ASR_LOAD", error)
+                mainHandler.post {
+                    setStatus("Не удалось загрузить " + languageDisplayName(language) +
+                        ": " + (error.message ?: error.javaClass.simpleName))
+                    refreshReport()
+                }
             }
         }
     }
 
+    private fun detectLanguageAndLoad(pcm: ShortArray): String {
+        return modelLoader.submit<String> {
+            if (!spokenLanguageIdentifier.isLoaded()) {
+                spokenLanguageIdentifier.load(
+                    context = this,
+                    onProgress = { message -> diagnostics.event("LANGUAGE_ID_PROGRESS $message") },
+                    onStage = { stage -> diagnostics.stage(stage) },
+                )
+            }
+            val detected = normalizeDetectedLanguage(
+                spokenLanguageIdentifier.identify(pcm, 16_000)
+            )
+            autoDetectedLanguage = detected
+            diagnostics.event("AUTO_LANGUAGE_DETECTED_AFTER_CAPTURE $detected")
+            loadAsrModelBlocking(detected)
+            detected
+        }.get()
+    }
+
+    private fun transcribeCapturedSpeech(language: String, pcm: ShortArray): AsrResult =
+        when (language) {
+            "ru" -> russianStreamingAsrEngine.transcribe(pcm)
+            "es" -> asrEngine.transcribe(pcm)
+            "en" -> englishAsrEngine.transcribe(pcm)
+            else -> error("Unsupported ASR language: $language")
+        }
+
+    private fun prepareSourceAsr(language: String, onReady: (() -> Unit)? = null) {
+        if (language == "ru" || language == "es" || language == "en") {
+            prepareAsrModel(language, onReady)
+        } else {
+            voiceCaptureActive = false
+            updateDirectionUi()
+            setStatus("Неизвестный исходный язык: " + language)
+        }
+    }
     private fun beginVadCapture(language: String, turnId: Long) {
-        setStatus("Говори на языке: " + sourceLanguageName() +
-            ". Пауза завершит реплику. Нажми эту же кнопку для остановки.")
+        setStatus(if (language == "auto") {
+            "Слушаю сразу. Говори на русском, аргентинском испанском или английском."
+        } else {
+            "Слушаю речь на языке: " + sourceLanguageName() + "."
+        })
         worker.execute {
             try {
                 if (turnId != activeTurnId) return@execute
-                val captured = captureSpeech(language, onPartialText = { partial ->
-                    mainHandler.post {
-                        if (turnId == activeTurnId && partial.isNotBlank()) {
-                            inputView.setText(partial)
-                            inputView.setSelection(inputView.text.length)
-                            setStatus("Распознано: " + partial.takeLast(64))
+                val captured = captureSpeech(
+                    language = language,
+                    onPartialText = { partial ->
+                        mainHandler.post {
+                            if (turnId == activeTurnId && partial.isNotBlank()) {
+                                inputView.setText(partial)
+                                inputView.setSelection(inputView.text.length)
+                            }
                         }
-                    }
-                }, onAudioLevel = { level ->
-                    mainHandler.post {
-                        if (turnId == activeTurnId && voiceCaptureActive) setStatus(level)
-                    }
-                })
+                    },
+                    onLanguageDetected = { detected ->
+                        mainHandler.post {
+                            if (turnId == activeTurnId) {
+                                sourceLabelView.text = "ОРИГИНАЛ · " +
+                                    languageDisplayName(detected).uppercase(Locale.ROOT)
+                                setStatus("Определён язык: " + languageDisplayName(detected))
+                            }
+                        }
+                    },
+                    onAudioLevel = { level ->
+                        mainHandler.post {
+                            if (turnId == activeTurnId && voiceCaptureActive) setStatus(level)
+                        }
+                    },
+                )
                 val pcm = captured.pcm
                 require(pcm.isNotEmpty()) { "Не удалось выделить речевую фразу" }
                 if (turnId != activeTurnId) return@execute
-                micResult = describePcmSignal(pcm, "VAD speech segment")
+
+                val recognizedLanguage = if (language == "auto") {
+                    captured.detectedLanguage ?: autoDetectedLanguage ?: detectLanguageAndLoad(pcm)
+                } else {
+                    language
+                }
+
+                // The ASR may have finished loading only after the utterance ended.
+                modelLoader.submit<Unit> {
+                    loadAsrModelBlocking(recognizedLanguage)
+                }.get()
+
+                micResult = describePcmSignal(pcm, "voice speech segment")
                 diagnostics.save("mic_result", micResult)
-                val audioMs = pcm.size * 1000L / 16_000L
-                fun liveResult(text: String): AsrResult = AsrResult(
-                    text = text.trim(),
-                    audioMs = audioMs,
-                    inferenceMs = captured.streamingInferenceMs,
-                    rtf = if (audioMs > 0L) captured.streamingInferenceMs.toDouble() / audioMs else 0.0,
-                )
-                val result = when (language) {
-                    "ru" -> russianAsrEngine.transcribe(pcm)
-                    "es" -> asrEngine.transcribe(pcm)
-                    "en" -> englishAsrEngine.transcribe(pcm)
-                    else -> error("Unsupported ASR language: " + language)
+                val result = if (!captured.streamingText.isNullOrBlank()) {
+                    val audioMs = pcm.size * 1000L / 16_000L
+                    AsrResult(
+                        text = captured.streamingText.trim(),
+                        audioMs = audioMs,
+                        inferenceMs = captured.streamingInferenceMs,
+                        rtf = if (audioMs > 0L) captured.streamingInferenceMs.toDouble() / audioMs else 0.0,
+                    )
+                } else {
+                    transcribeCapturedSpeech(recognizedLanguage, pcm)
                 }
                 val metric = buildString {
                     append("Распознано символов: ").append(result.text.length)
@@ -845,13 +1093,14 @@ class MainActivity : Activity() {
                     append("\nASR inference: ").append(result.inferenceMs).append(" мс")
                     append("\nRTF: ").append("%.3f".format(Locale.US, result.rtf))
                 }
-                diagnostics.save("last_asr_metrics_" + language, metric)
-                diagnostics.saveLong("asr_" + language + "_audio_ms", result.audioMs)
-                diagnostics.saveLong("asr_" + language + "_inference_ms", result.inferenceMs)
-                diagnostics.saveDouble("asr_" + language + "_rtf", result.rtf)
-                diagnostics.event("VOICE_SOURCE " + language + " chars=" + result.text.length +
+                diagnostics.save("last_asr_metrics_" + recognizedLanguage, metric)
+                diagnostics.saveLong("asr_" + recognizedLanguage + "_audio_ms", result.audioMs)
+                diagnostics.saveLong("asr_" + recognizedLanguage + "_inference_ms", result.inferenceMs)
+                diagnostics.saveDouble("asr_" + recognizedLanguage + "_rtf", result.rtf)
+                diagnostics.event("VOICE_SOURCE " + recognizedLanguage + " chars=" + result.text.length +
                     " inference_ms=" + result.inferenceMs +
                     " live_preview_chars=" + (captured.streamingText?.length ?: 0))
+
                 mainHandler.post {
                     if (turnId != activeTurnId) {
                         voiceCaptureActive = false
@@ -860,18 +1109,25 @@ class MainActivity : Activity() {
                     }
                     voiceCaptureActive = false
                     updateDirectionUi()
-                    if (sourceLanguageCode() != language) {
-                        setStatus("Язык направления изменился во время записи. Повтори ввод.")
+                    if (language != "auto" && !autoDetectLanguage &&
+                        sourceLanguageCode() != recognizedLanguage
+                    ) {
+                        setStatus("Направление изменилось во время записи. Повтори ввод.")
                     } else if (result.text.isBlank()) {
                         setStatus("Речь не распознана. Попробуй ещё раз.")
                     } else {
-                        when (language) {
+                        sourceLabelView.text = "ОРИГИНАЛ · " +
+                            languageDisplayName(recognizedLanguage).uppercase(Locale.ROOT)
+                        when (recognizedLanguage) {
                             "ru" -> russianAsrResultView.text = metric
                             "es" -> asrResultView.text = metric
                             "en" -> englishAsrInfoView.text = "Последнее распознавание:\n" + metric
                         }
                         inputView.setText(result.text)
-                        translateAndSpeak()
+                        translateAndSpeak(
+                            recognizedLanguage,
+                            targetLanguageForDetectedSource(recognizedLanguage),
+                        )
                     }
                     refreshReport()
                 }
@@ -901,10 +1157,10 @@ class MainActivity : Activity() {
             }
         }
     }
-
     private fun captureSpeech(
         language: String,
         onPartialText: (String) -> Unit = {},
+        onLanguageDetected: (String) -> Unit = {},
         onAudioLevel: (String) -> Unit = {},
         noSpeechTimeoutMs: Long = 8_000L,
         maxDurationMs: Long = 20_000L,
@@ -925,7 +1181,7 @@ class MainActivity : Activity() {
                     sampleRate,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
-                    maxOf(minBytes * 2, blockSamples * 2 * 8),
+                    maxOf(minBytes * 4, sampleRate * 2 * 2),
                 )
             } catch (_: Exception) {
                 return null
@@ -941,18 +1197,17 @@ class MainActivity : Activity() {
             ?: createRecorder(MediaRecorder.AudioSource.MIC)
             ?: error("Android не смог открыть микрофон. Проверь разрешение и переключатель конфиденциальности микрофона.")
 
-        var spanishStream = if (language == "es") {
-            runCatching { asrEngine.createStreamingSession() }.getOrElse {
-                diagnostics.recordFailure("ES_STREAM_CREATE", it)
-                null
-            }
-        } else null
-        var englishStream = if (language == "en") {
-            runCatching { englishAsrEngine.createStreamingSession() }.getOrElse {
-                diagnostics.recordFailure("EN_STREAM_CREATE", it)
-                null
-            }
-        } else null
+        // Decoding runs off the capture thread so the microphone keeps draining its buffer.
+        val streamingExecutor = Executors.newSingleThreadExecutor()
+        val streamingText = AtomicReference("")
+        val streamingInferenceMs = AtomicLong(0L)
+        val streamingError = AtomicReference<Throwable?>(null)
+        var spanishStream: SpanishAsrEngine.StreamingSession? = null
+        var englishStream: EnglishAsrEngine.StreamingSession? = null
+        var russianStream: RussianStreamingAsrEngine.StreamingSession? = null
+        var streamLanguage: String? = null
+        var queuedFrameCount = 0
+        var languageDetectionStarted = false
 
         val preRoll = java.util.ArrayDeque<ShortArray>()
         val audioFrames = ArrayList<ShortArray>()
@@ -962,38 +1217,122 @@ class MainActivity : Activity() {
         var silenceSamples = 0L
         var maxRms = 0.0
         var maxPeak = 0
-        var streamingText = ""
-        var streamingInferenceMs = 0L
         var lastLevelUpdate = 0L
         val started = SystemClock.elapsedRealtime()
-        val silenceLimitSamples = sampleRate * 9L / 10L
+        val silenceLimitSamples = sampleRate * 6L / 10L
         val preRollLimitSamples = sampleRate / 5
         val speechThresholdRms = 180.0
         val speechThresholdPeak = 700
 
-        fun feedStreaming(frame: ShortArray) {
-            if (language != "es" && language != "en") return
-            val floats = FloatArray(frame.size) { frame[it] / 32768.0f }
-            val decodeStarted = SystemClock.elapsedRealtimeNanos()
+        fun engineLoaded(target: String): Boolean = when (target) {
+            "ru" -> russianStreamingAsrEngine.isLoaded()
+            "es" -> asrEngine.isLoaded()
+            "en" -> englishAsrEngine.isLoaded()
+            else -> false
+        }
+
+        fun decodeFrameOnWorker(target: String, frame: ShortArray) {
+            if (streamingError.get() != null) return
             try {
-                val partial = when (language) {
+                val floats = FloatArray(frame.size) { frame[it] / 32768.0f }
+                val decodeStarted = SystemClock.elapsedRealtimeNanos()
+                val partial = when (target) {
+                    "ru" -> russianStream?.accept(floats).orEmpty()
                     "es" -> spanishStream?.accept(floats).orEmpty()
                     "en" -> englishStream?.accept(floats).orEmpty()
                     else -> ""
                 }
-                streamingInferenceMs +=
+                streamingInferenceMs.addAndGet(
                     (SystemClock.elapsedRealtimeNanos() - decodeStarted) / 1_000_000L
-                if (partial.isNotBlank() && partial != streamingText) {
-                    streamingText = partial
+                )
+                if (partial.isNotBlank() && partial != streamingText.get()) {
+                    streamingText.set(partial)
                     onPartialText(partial)
                 }
             } catch (error: Throwable) {
-                diagnostics.recordFailure(language.uppercase(Locale.ROOT) + "_STREAM_DECODE", error)
-                try { spanishStream?.close() } catch (_: Exception) {}
-                try { englishStream?.close() } catch (_: Exception) {}
-                spanishStream = null
-                englishStream = null
+                streamingError.set(error)
+                diagnostics.recordFailure(target.uppercase(Locale.ROOT) + "_STREAM_DECODE", error)
             }
+        }
+
+        fun queueStreamingFrame(target: String, frame: ShortArray) {
+            streamingExecutor.execute { decodeFrameOnWorker(target, frame) }
+        }
+
+        fun ensureStreamingSession() {
+            val wanted = if (language == "auto") autoDetectedLanguage else language
+            if (wanted.isNullOrBlank() || !engineLoaded(wanted)) return
+            if (streamLanguage == null) {
+                streamLanguage = wanted
+                val initialFrames = audioFrames.toList()
+                queuedFrameCount = initialFrames.size
+                streamingExecutor.execute {
+                    try {
+                        when (wanted) {
+                            "ru" -> russianStream = russianStreamingAsrEngine.createStreamingSession()
+                            "es" -> spanishStream = asrEngine.createStreamingSession()
+                            "en" -> englishStream = englishAsrEngine.createStreamingSession()
+                        }
+                        for (frame in initialFrames) decodeFrameOnWorker(wanted, frame)
+                    } catch (error: Throwable) {
+                        streamingError.set(error)
+                        diagnostics.recordFailure(wanted.uppercase(Locale.ROOT) + "_STREAM_CREATE", error)
+                    }
+                }
+            } else if (streamLanguage == wanted) {
+                while (queuedFrameCount < audioFrames.size) {
+                    queueStreamingFrame(wanted, audioFrames[queuedFrameCount])
+                    queuedFrameCount += 1
+                }
+            }
+        }
+
+        fun pcmSnapshot(frames: List<ShortArray>, maxSamples: Int): ShortArray {
+            val total = minOf(frames.sumOf { it.size }, maxSamples)
+            val snapshot = ShortArray(total)
+            var offset = 0
+            for (frame in frames) {
+                if (offset >= total) break
+                val count = minOf(frame.size, total - offset)
+                frame.copyInto(snapshot, offset, 0, count)
+                offset += count
+            }
+            return snapshot
+        }
+
+        fun maybeStartLanguageDetection() {
+            if (language != "auto" || languageDetectionStarted ||
+                !spokenLanguageIdentifier.isLoaded()
+            ) return
+            val capturedSamples = audioFrames.sumOf { it.size }
+            if (capturedSamples < sampleRate * 2) return
+            languageDetectionStarted = true
+            val snapshot = pcmSnapshot(audioFrames, sampleRate * 4)
+            modelLoader.execute {
+                try {
+                    val detected = normalizeDetectedLanguage(
+                        spokenLanguageIdentifier.identify(snapshot, sampleRate)
+                    )
+                    autoDetectedLanguage = detected
+                    diagnostics.event("AUTO_LANGUAGE_DETECTED $detected")
+                    mainHandler.post {
+                        onLanguageDetected(detected)
+                    }
+                    loadAsrModelBlocking(detected)
+                } catch (error: Throwable) {
+                    autoDetectionError = error.message ?: error.javaClass.simpleName
+                    diagnostics.recordFailure("AUTO_LANGUAGE_DETECTION", error)
+                }
+            }
+        }
+
+        fun closeStreamsOnWorker() {
+            try { spanishStream?.close() } catch (_: Exception) {}
+            try { englishStream?.close() } catch (_: Exception) {}
+            try { russianStream?.close() } catch (_: Exception) {}
+            spanishStream = null
+            englishStream = null
+            russianStream = null
         }
 
         try {
@@ -1044,17 +1383,15 @@ class MainActivity : Activity() {
                     if (speechLike) {
                         speechStarted = true
                         while (preRoll.isNotEmpty()) {
-                            val saved = preRoll.removeFirst()
-                            audioFrames.add(saved)
-                            feedStreaming(saved)
+                            audioFrames.add(preRoll.removeFirst())
                         }
                         speechSamples = frame.size.toLong()
                         preRollSamples = 0
-                        onAudioLevel("Речь обнаружена · уровень " + "%.1f".format(Locale.US, dbfs) + " dBFS")
+                        onAudioLevel("Речь обнаружена · уровень " +
+                            "%.1f".format(Locale.US, dbfs) + " dBFS")
                     }
                 } else {
                     audioFrames.add(frame)
-                    feedStreaming(frame)
                     if (speechLike) {
                         speechSamples += frame.size
                         silenceSamples = 0L
@@ -1063,13 +1400,18 @@ class MainActivity : Activity() {
                     }
                 }
 
+                // Detection/model initialization and recognition do not block mic reads.
+                maybeStartLanguageDetection()
+                ensureStreamingSession()
+
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastLevelUpdate >= 350L) {
                     lastLevelUpdate = now
                     val label = if (speechStarted) {
                         "Слушаю речь · уровень " + "%.1f".format(Locale.US, dbfs) + " dBFS"
                     } else {
-                        "Микрофон активен · скажи фразу · " + "%.1f".format(Locale.US, dbfs) + " dBFS"
+                        "Микрофон активен · скажи фразу · " +
+                            "%.1f".format(Locale.US, dbfs) + " dBFS"
                     }
                     onAudioLevel(label)
                     diagnostics.save("last_mic_level", label)
@@ -1098,21 +1440,31 @@ class MainActivity : Activity() {
             recorder.release()
         }
 
+        var finalStreamText = ""
         try {
-            val finishStarted = SystemClock.elapsedRealtimeNanos()
-            val finalText = when (language) {
-                "es" -> spanishStream?.finish()
-                "en" -> englishStream?.finish()
-                else -> null
+            if (streamLanguage != null && streamingError.get() == null) {
+                finalStreamText = streamingExecutor.submit<String> {
+                    val decodeStarted = SystemClock.elapsedRealtimeNanos()
+                    val finalText = when (streamLanguage) {
+                        "ru" -> russianStream?.finish().orEmpty()
+                        "es" -> spanishStream?.finish().orEmpty()
+                        "en" -> englishStream?.finish().orEmpty()
+                        else -> ""
+                    }
+                    streamingInferenceMs.addAndGet(
+                        (SystemClock.elapsedRealtimeNanos() - decodeStarted) / 1_000_000L
+                    )
+                    if (finalText.isNotBlank()) streamingText.set(finalText)
+                    closeStreamsOnWorker()
+                    finalText
+                }.get()
+            } else {
+                streamingExecutor.submit<Unit> { closeStreamsOnWorker() }.get()
             }
-            streamingInferenceMs +=
-                (SystemClock.elapsedRealtimeNanos() - finishStarted) / 1_000_000L
-            if (!finalText.isNullOrBlank()) streamingText = finalText
         } catch (error: Throwable) {
             diagnostics.recordFailure("STREAM_FINISH", error)
         } finally {
-            try { spanishStream?.close() } catch (_: Exception) {}
-            try { englishStream?.close() } catch (_: Exception) {}
+            streamingExecutor.shutdownNow()
         }
 
         if (!speechStarted || speechSamples < sampleRate / 4L || audioFrames.isEmpty()) {
@@ -1132,9 +1484,13 @@ class MainActivity : Activity() {
             "%.0f".format(Locale.US, maxRms) + "; peak=" + maxPeak
         diagnostics.save("mic_result", micResult)
         diagnostics.event("MIC_CAPTURE_DONE " + micResult)
-        return CapturedSpeech(output, streamingText, streamingInferenceMs)
+        return CapturedSpeech(
+            output,
+            streamingText.get().ifBlank { finalStreamText }.ifBlank { null },
+            streamingInferenceMs.get(),
+            if (language == "auto") autoDetectedLanguage else language,
+        )
     }
-
     private fun confirmTranslationCleanup() {
         AlertDialog.Builder(this)
             .setTitle("Удалить языковые пакеты перевода?")
@@ -1233,184 +1589,14 @@ class MainActivity : Activity() {
     }
 
     private fun prepareEnglishAsr(onReady: (() -> Unit)? = null) {
-        if (englishAsrEngine.isLoaded()) {
-            onReady?.invoke()
-            return
-        }
-        englishAsrInfoView.text = "English Zipformer: загрузка началась"
-        diagnostics.stage("en_asr_load_requested")
-        setStatus("Подготовка английской ASR-модели...")
-        worker.execute {
-            try {
-                asrEngine.close()
-                russianAsrEngine.close()
-                supertonicTtsEngine.close()
-                val result = englishAsrEngine.load(
-                    this,
-                    onProgress = { message ->
-                        mainHandler.post { englishAsrInfoView.text = message }
-                    },
-                    onStage = { stage -> diagnostics.stage(stage) },
-                )
-                val summary = "Файлы: " +
-                    "%.1f".format(Locale.US, result.modelBytes / 1_048_576.0) +
-                    " MiB; recognizer: " + result.modelLoadMs + " мс"
-                diagnostics.save("en_asr_load_result", summary)
-                diagnostics.saveLong("en_asr_load_ms", result.modelLoadMs)
-                diagnostics.stage("en_asr_ready")
-                mainHandler.post {
-                    englishAsrInfoView.text = "English Zipformer готов\n" + summary
-                    setStatus("Английское распознавание готово офлайн")
-                    onReady?.invoke()
-                    refreshReport()
-                }
-            } catch (error: Throwable) {
-                diagnostics.recordFailure("EN_ASR_LOAD", error)
-                mainHandler.post {
-                    englishAsrInfoView.text = "Ошибка English ASR: " +
-                        (error.message ?: error.javaClass.simpleName)
-                    setStatus("Не удалось загрузить английскую модель")
-                    stopVoiceSessionService()
-                    voiceCaptureActive = false
-                    updateDirectionUi()
-                    refreshReport()
-                }
-            }
-        }
+        prepareAsrModel("en", onReady)
     }
-
     private fun prepareSpanishAsr(onReady: (() -> Unit)? = null) {
-        if (asrEngine.isLoaded()) {
-            setStatus("Rioplatense ASR уже загружен")
-            onReady?.invoke()
-            return
-        }
-        diagnostics.stage("asr_load_requested")
-        setStatus("Проверка локальных файлов и подготовка Rioplatense ASR...")
-        asrInfoView.text = "Модель: загрузка началась"
-        worker.execute {
-            try {
-                // Keep only one ASR model and no neural TTS resident during recognition.
-                russianAsrEngine.close()
-                englishAsrEngine.close()
-                supertonicTtsEngine.close()
-                var lastLoggedProgress = ""
-                val result = asrEngine.load(
-                    context = this,
-                    onProgress = { message ->
-                        if (message != lastLoggedProgress) {
-                            diagnostics.event("ASR_PROGRESS " + message)
-                            lastLoggedProgress = message
-                        }
-                        mainHandler.post { asrInfoView.text = "Модель: " + message }
-                    },
-                    onStage = { stage ->
-                        diagnostics.stage(stage)
-                        if (stage.startsWith("native_recognizer_create")) {
-                            diagnostics.event("MEMORY_CHECKPOINT " + memorySnapshot())
-                        }
-                    }
-                )
-                asrLoadMs = result.modelLoadMs
-                asrLoadResult = "Файлы: " +
-                    "%.1f".format(Locale.US, result.modelBytes / 1_048_576.0) +
-                    " MiB; recognizer: " + result.modelLoadMs + " мс"
-                diagnostics.save("asr_load_result", asrLoadResult)
-                diagnostics.saveLong("asr_load_ms", asrLoadMs)
-                diagnostics.stage("asr_ready")
-                mainHandler.post {
-                    asrInfoView.text = "Модель готова\n" + asrLoadResult
-                    setStatus("Rioplatense ASR загружен и готов к офлайн-распознаванию")
-                    refreshReport()
-                    onReady?.invoke()
-                }
-            } catch (error: Throwable) {
-                diagnostics.recordFailure("ASR_LOAD", error)
-                asrLoadResult = "Ошибка загрузки: " +
-                    (error.message ?: error.javaClass.simpleName)
-                diagnostics.save("asr_load_result", asrLoadResult)
-                diagnostics.stage("asr_load_failed_" + error.javaClass.simpleName)
-                if (error is VirtualMachineError || error is ThreadDeath) throw error
-                mainHandler.post {
-                    asrInfoView.text = asrLoadResult
-                    voiceCaptureActive = false
-                    updateDirectionUi()
-                    setStatus("Не удалось подготовить ASR-модель")
-                    stopVoiceSessionService()
-                    refreshReport()
-                }
-            }
-        }
+        prepareAsrModel("es", onReady)
     }
-
     private fun prepareRussianAsr(onReady: (() -> Unit)? = null) {
-        if (russianAsrEngine.isLoaded()) {
-            setStatus("Русский ASR уже загружен")
-            onReady?.invoke()
-            return
-        }
-        diagnostics.stage("ru_asr_load_requested")
-        setStatus("Проверка файлов и подготовка русской ASR-модели...")
-        russianAsrInfoView.text = "Русская модель: загрузка началась"
-        worker.execute {
-            try {
-                // Keep only one ASR model and no neural TTS resident during recognition.
-                asrEngine.close()
-                englishAsrEngine.close()
-                supertonicTtsEngine.close()
-                var lastLoggedProgress = ""
-                val result = russianAsrEngine.load(
-                    context = this,
-                    onProgress = { message ->
-                        if (message != lastLoggedProgress) {
-                            diagnostics.event("RU_ASR_PROGRESS " + message)
-                            lastLoggedProgress = message
-                        }
-                        mainHandler.post {
-                            russianAsrInfoView.text = "Русская модель: " + message
-                        }
-                    },
-                    onStage = { stage ->
-                        diagnostics.stage("ru_" + stage)
-                        if (stage.startsWith("native_recognizer_create")) {
-                            diagnostics.event("RU_ASR_MEMORY_CHECKPOINT " + memorySnapshot())
-                        }
-                    }
-                )
-                val summary = "Файлы: " +
-                    "%.1f".format(Locale.US, result.modelBytes / 1_048_576.0) +
-                    " MiB; recognizer: " + result.modelLoadMs + " мс"
-                diagnostics.save("ru_asr_load_result", summary)
-                diagnostics.saveLong("ru_asr_load_ms", result.modelLoadMs)
-                diagnostics.stage("ru_asr_ready")
-                mainHandler.post {
-                    russianAsrInfoView.text = "Русская модель готова\n" + summary
-                    setStatus("Русский ASR загружен. Распознавание работает офлайн.")
-                    refreshReport()
-                    onReady?.invoke()
-                }
-            } catch (error: Throwable) {
-                diagnostics.recordFailure("RU_ASR_LOAD", error)
-                diagnostics.save(
-                    "ru_asr_load_result",
-                    "Ошибка загрузки: " + (error.message ?: error.javaClass.simpleName)
-                )
-                diagnostics.stage("ru_asr_load_failed_" + error.javaClass.simpleName)
-                if (error is VirtualMachineError || error is ThreadDeath) throw error
-                mainHandler.post {
-                    russianAsrInfoView.text =
-                        "Ошибка загрузки русской модели: " +
-                            (error.message ?: error.javaClass.simpleName)
-                    voiceCaptureActive = false
-                    updateDirectionUi()
-                    setStatus("Не удалось подготовить русскую ASR-модель")
-                    stopVoiceSessionService()
-                    refreshReport()
-                }
-            }
-        }
+        prepareAsrModel("ru", onReady)
     }
-
     private fun startAsrTest() {
         if (!asrEngine.isLoaded()) {
             setStatus("Сначала скачай и загрузи ASR-модель")
@@ -1728,7 +1914,9 @@ class MainActivity : Activity() {
             append("Russian ASR RTF: ")
                 .append(if (ruRtf >= 0.0) "%.3f".format(Locale.US, ruRtf) else "not tested")
                 .append('\n')
-            append("sherpa-onnx Russian: ").append(if (russianAsrEngine.isLoaded()) "loaded" else "not loaded").append('\n')
+            append("sherpa-onnx Russian streaming: ").append(if (russianStreamingAsrEngine.isLoaded()) "loaded" else "not loaded").append('\n')
+            append("Language identification loaded: ").append(spokenLanguageIdentifier.isLoaded()).append('\n')
+            append("Language identification model files: ").append(spokenLanguageIdentifier.modelDiskBytes(this@MainActivity)).append(" bytes\n")
             append("English ASR model: ").append(diagnostics.saved("en_asr_load_result", "not loaded")).append('\n')
             append("English ASR loaded: ").append(englishAsrEngine.isLoaded()).append('\n')
             append("English ASR load ms: ").append(diagnostics.savedLong("en_asr_load_ms", -1L)).append('\n')
@@ -1749,10 +1937,10 @@ class MainActivity : Activity() {
                     append("Model file: ").append(it.name).append(" / ").append(it.length()).append(" bytes\n")
                 }
             }
-            val ruModelDir = russianAsrEngine.modelDirectory(this@MainActivity)
-            append("Russian model directory exists: ").append(ruModelDir.exists()).append('\n')
-            append("Russian model files total: ")
-                .append(russianAsrEngine.modelDiskBytes(this@MainActivity)).append(" bytes\n")
+            val ruModelDir = russianStreamingAsrEngine.modelDirectory(this@MainActivity)
+            append("Russian streaming model directory exists: ").append(ruModelDir.exists()).append('\n')
+            append("Russian streaming model files total: ")
+                .append(russianStreamingAsrEngine.modelDiskBytes(this@MainActivity)).append(" bytes\n")
             if (ruModelDir.exists()) {
                 ruModelDir.walkTopDown().filter { it.isFile }.forEach {
                     append("Russian model file: ").append(it.name).append(" / ")
@@ -1967,23 +2155,29 @@ class MainActivity : Activity() {
     }
 
     private fun confirmRussianModelCleanup() {
-        val bytes = russianAsrEngine.modelDiskBytes(this)
+        val streamingBytes = russianStreamingAsrEngine.modelDiskBytes(this)
+        val legacyBytes = russianAsrEngine.modelDiskBytes(this)
+        val bytes = streamingBytes + legacyBytes
         AlertDialog.Builder(this)
-            .setTitle("Удалить русскую ASR-модель?")
+            .setTitle("Удалить русские ASR-модели?")
             .setMessage(
-                "Будут удалены файлы русской модели и незавершённые загрузки. " +
+                "Будут удалены потоковая и старая русская модели. " +
                     "Можно освободить примерно " +
                     "%.1f MiB".format(Locale.US, bytes / 1_048_576.0) +
-                    ". Испанская ASR-модель и пакеты перевода останутся."
+                    ". Модель автоопределения языка и переводческие пакеты останутся."
             )
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Удалить") { _, _ ->
-                setStatus("Удаление русской ASR-модели...")
+                setStatus("Удаление русских ASR-моделей...")
                 worker.execute {
                     try {
+                        russianStreamingAsrEngine.close()
                         russianAsrEngine.close()
-                        val modelDir = russianAsrEngine.modelDirectory(this)
-                        val removed = if (modelDir.exists()) modelDir.deleteRecursively() else true
+                        val streamingDir = russianStreamingAsrEngine.modelDirectory(this)
+                        val legacyDir = russianAsrEngine.modelDirectory(this)
+                        val streamingRemoved = !streamingDir.exists() || streamingDir.deleteRecursively()
+                        val legacyRemoved = !legacyDir.exists() || legacyDir.deleteRecursively()
+                        val removed = streamingRemoved && legacyRemoved
                         diagnostics.save("ru_asr_load_result", "Модель удалена пользователем")
                         diagnostics.saveLong("ru_asr_load_ms", -1L)
                         diagnostics.save("ru_asr_run_result", "Русский ASR ещё не проверялся")
@@ -1993,11 +2187,11 @@ class MainActivity : Activity() {
                         diagnostics.stage("ru_asr_cleanup_completed")
                         diagnostics.event("RU_MODEL_CLEANUP removed=" + removed)
                         mainHandler.post {
-                            russianAsrInfoView.text = "Русская ASR-модель удалена"
+                            russianAsrInfoView.text = "Русские ASR-модели удалены"
                             russianAsrResultView.text = "Русский ASR ещё не проверялся"
                             setStatus(
-                                if (removed) "Файлы русской модели удалены"
-                                else "Не все файлы русской модели удалось удалить"
+                                if (removed) "Файлы русских моделей удалены"
+                                else "Не все файлы русских моделей удалось удалить"
                             )
                             refreshReport()
                         }
@@ -2011,7 +2205,6 @@ class MainActivity : Activity() {
             }
             .show()
     }
-
     private fun memorySnapshot(): String {
         val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val memory = ActivityManager.MemoryInfo()
@@ -2123,7 +2316,9 @@ class MainActivity : Activity() {
             ) {
                 asrEngine.close()
                 russianAsrEngine.close()
+                russianStreamingAsrEngine.close()
                 englishAsrEngine.close()
+                spokenLanguageIdentifier.close()
                 if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE) supertonicTtsEngine.close()
                 diagnostics.event("MEMORY_TRIM level=" + level)
             }
@@ -2144,11 +2339,13 @@ class MainActivity : Activity() {
         supertonicTtsEngine.close()
         asrEngine.close()
         russianAsrEngine.close()
+        russianStreamingAsrEngine.close()
         englishAsrEngine.close()
+        spokenLanguageIdentifier.close()
         worker.shutdownNow()
+        modelLoader.shutdownNow()
         super.onDestroy()
     }
-
     companion object {
         private const val REQUEST_MIC = 4102
     }

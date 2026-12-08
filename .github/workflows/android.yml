@@ -139,6 +139,52 @@ jobs:
             --file tokens.txt \
             --file bpe.model
 
+
+      - name: Download and fingerprint Russian streaming Zipformer BPE INT8
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/nyx-ru-stream-asr-model app/src/main/assets
+          MODEL_ID="csukuangfj/sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16"
+          REVISION="d026150674759018524aad6dd585b8e1b65b2fc5"
+          MODEL_BASE="https://huggingface.co/$MODEL_ID/resolve/$REVISION"
+          for file in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt bpe.model; do
+            curl -fL --retry 3 "$MODEL_BASE/$file" -o "/tmp/nyx-ru-stream-asr-model/$file"
+          done
+          python3 scripts/create_model_manifest.py \
+            --model-dir /tmp/nyx-ru-stream-asr-model \
+            --output app/src/main/assets/ru-stream-asr-manifest.json \
+            --model-id "$MODEL_ID" \
+            --revision "$REVISION" \
+            --base-url "$MODEL_BASE" \
+            --language ru-RU \
+            --sample-rate 16000 \
+            --file encoder.int8.onnx \
+            --file decoder.int8.onnx \
+            --file joiner.int8.onnx \
+            --file tokens.txt \
+            --file bpe.model
+
+      - name: Download and fingerprint Whisper Tiny language identification
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/nyx-language-id-model app/src/main/assets
+          MODEL_ID="csukuangfj/sherpa-onnx-whisper-tiny"
+          REVISION="65176e2"
+          MODEL_BASE="https://huggingface.co/$MODEL_ID/resolve/$REVISION"
+          for file in tiny-encoder.int8.onnx tiny-decoder.int8.onnx; do
+            curl -fL --retry 3 "$MODEL_BASE/$file" -o "/tmp/nyx-language-id-model/$file"
+          done
+          python3 scripts/create_model_manifest.py \
+            --model-dir /tmp/nyx-language-id-model \
+            --output app/src/main/assets/language-id-manifest.json \
+            --model-id "$MODEL_ID" \
+            --revision "$REVISION" \
+            --base-url "$MODEL_BASE" \
+            --language multilingual \
+            --sample-rate 16000 \
+            --file tiny-encoder.int8.onnx \
+            --file tiny-decoder.int8.onnx
+
       - name: Download and fingerprint Silero VAD
         run: |
           set -euo pipefail
@@ -241,7 +287,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: benchmark-${{ github.run_number }}
-          name: Nyx Translator 0.8.0 · stable microphone capture + simplified UI
+          name: Nyx Translator 0.9.0 · instant capture + live multilingual ASR
           prerelease: true
           generate_release_notes: true
           fail_on_unmatched_files: true
