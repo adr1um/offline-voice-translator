@@ -1350,6 +1350,7 @@ class MainActivity : Activity() {
                     voiceCaptureActive = false
                     updateDirectionUi()
                     setStatus("Не удалось подготовить русскую ASR-модель")
+                    stopVoiceSessionService()
                     refreshReport()
                 }
             }
