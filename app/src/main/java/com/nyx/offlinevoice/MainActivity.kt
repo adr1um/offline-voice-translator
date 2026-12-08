@@ -76,6 +76,12 @@ class MainActivity : Activity() {
     private lateinit var stopButton: Button
     private lateinit var voiceOutputCheckBox: CheckBox
     @Volatile private var activeTurnId: Long = 0L
+    @Volatile private var voiceSessionServiceStarted = false
+    private data class CapturedSpeech(
+        val pcm: ShortArray,
+        val streamingText: String?,
+        val streamingInferenceMs: Long,
+    )
     private lateinit var debugContainer: LinearLayout
     private lateinit var diagnostics: DiagnosticsStore
     private var previousCrashNotice: String? = null
@@ -306,7 +312,7 @@ class MainActivity : Activity() {
         body.addView(continuousModeCheckBox)
 
         body.addView(text(
-            "Шумоподавление: пока не подключено. Текст ASR сейчас появляется после паузы, а не во время произнесения.",
+            "Потоковый текст появляется во время речи для ES-AR и EN. Русская модель пока выдаёт результат после паузы. Шумоподавление ещё не подключено.",
             11, muted, false
         ).apply { setPadding(dp(2), dp(5), dp(2), dp(8)) })
 
@@ -637,12 +643,14 @@ class MainActivity : Activity() {
                         if (turnId != activeTurnId) return@addOnFailureListener
                         diagnostics.recordFailure("TRANSLATION", error)
                         setStatus("Ошибка перевода: " + (error.message ?: error.javaClass.simpleName))
+                        stopVoiceSessionService()
                     }
             }
             .addOnFailureListener { error ->
                 if (turnId != activeTurnId) return@addOnFailureListener
                 diagnostics.recordFailure("TRANSLATION_MODEL_DOWNLOAD", error)
                 setStatus("Не удалось подготовить языковые пакеты: " + (error.message ?: error.javaClass.simpleName))
+                stopVoiceSessionService()
             }
     }
 
@@ -731,9 +739,12 @@ class MainActivity : Activity() {
         if (!::continuousModeCheckBox.isInitialized ||
             !continuousModeCheckBox.isChecked ||
             isFinishing ||
-            isDestroyed ||
-            voiceCaptureActive
-        ) return
+            isDestroyed
+        ) {
+            stopVoiceSessionService()
+            return
+        }
+        if (voiceCaptureActive) return
         mainHandler.postDelayed({
             if (::continuousModeCheckBox.isInitialized &&
                 continuousModeCheckBox.isChecked &&
@@ -742,6 +753,8 @@ class MainActivity : Activity() {
                 !voiceCaptureActive
             ) {
                 startVoiceTranslation()
+            } else {
+                stopVoiceSessionService()
             }
         }, 350L)
     }
@@ -756,9 +769,35 @@ class MainActivity : Activity() {
         startVoiceTranslation()
     }
 
+    private fun startVoiceSessionService() {
+        if (voiceSessionServiceStarted) return
+        try {
+            val intent = Intent(this, VoiceSessionService::class.java).apply {
+                action = VoiceSessionService.ACTION_START
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
+            else startService(intent)
+            voiceSessionServiceStarted = true
+            diagnostics.event("VOICE_FOREGROUND_SERVICE_STARTED")
+        } catch (error: Exception) {
+            voiceSessionServiceStarted = false
+            diagnostics.recordFailure("VOICE_FOREGROUND_SERVICE_START", error)
+            setStatus("Фоновая сессия недоступна: " +
+                (error.message ?: error.javaClass.simpleName))
+        }
+    }
+
+    private fun stopVoiceSessionService() {
+        if (!voiceSessionServiceStarted) return
+        try { stopService(Intent(this, VoiceSessionService::class.java)) } catch (_: Exception) {}
+        voiceSessionServiceStarted = false
+        diagnostics.event("VOICE_FOREGROUND_SERVICE_STOPPED")
+    }
+
     private fun invalidateCurrentTurn() {
         activeTurnId += 1L
         stopVoiceCaptureRequested = true
+        stopVoiceSessionService()
         try { tts?.stop() } catch (_: Exception) {}
         try { supertonicTtsEngine.stop() } catch (_: Exception) {}
     }
@@ -794,6 +833,8 @@ class MainActivity : Activity() {
         activeTurnId = turnId
         voiceCaptureActive = true
         stopVoiceCaptureRequested = false
+        inputView.setText("")
+        startVoiceSessionService()
         updateDirectionUi()
         setStatus("Подготовка распознавания…")
         prepareVad {
@@ -832,15 +873,33 @@ class MainActivity : Activity() {
         worker.execute {
             try {
                 if (turnId != activeTurnId) return@execute
-                val pcm = captureSpeechWithVad()
+                val captured = captureSpeechWithVad(language) { partial ->
+                    mainHandler.post {
+                        if (turnId == activeTurnId && partial.isNotBlank()) {
+                            inputView.setText(partial)
+                            inputView.setSelection(inputView.text.length)
+                            setStatus("Распознавание в реальном времени: " + partial.takeLast(72))
+                        }
+                    }
+                }
+                val pcm = captured.pcm
                 require(pcm.isNotEmpty()) { "Не удалось выделить речевую фразу" }
                 if (turnId != activeTurnId) return@execute
                 micResult = describePcmSignal(pcm, "VAD speech segment")
                 diagnostics.save("mic_result", micResult)
+                val audioMs = pcm.size * 1000L / 16_000L
+                fun liveResult(text: String): AsrResult = AsrResult(
+                    text = text.trim(),
+                    audioMs = audioMs,
+                    inferenceMs = captured.streamingInferenceMs,
+                    rtf = if (audioMs > 0L) captured.streamingInferenceMs.toDouble() / audioMs else 0.0,
+                )
                 val result = when (language) {
                     "ru" -> russianAsrEngine.transcribe(pcm)
-                    "es" -> asrEngine.transcribe(pcm)
-                    "en" -> englishAsrEngine.transcribe(pcm)
+                    "es" -> captured.streamingText?.takeIf { it.isNotBlank() }
+                        ?.let(::liveResult) ?: asrEngine.transcribe(pcm)
+                    "en" -> captured.streamingText?.takeIf { it.isNotBlank() }
+                        ?.let(::liveResult) ?: englishAsrEngine.transcribe(pcm)
                     else -> error("Unsupported ASR language: " + language)
                 }
                 val metric = buildString {
@@ -890,6 +949,7 @@ class MainActivity : Activity() {
                     updateDirectionUi()
                     setStatus("Ошибка голосового перевода: " +
                         (error.message ?: error.javaClass.simpleName))
+                    stopVoiceSessionService()
                     refreshReport()
                 }
             } finally {
@@ -905,10 +965,17 @@ class MainActivity : Activity() {
     }
 
     private fun captureSpeechWithVad(
+        language: String,
+        onPartialText: (String) -> Unit = {},
         noSpeechTimeoutMs: Long = 8_000L,
         maxDurationMs: Long = 15_000L,
-    ): ShortArray {
+    ): CapturedSpeech {
         val sampleRate = 16_000
+        val spanishStream = if (language == "es") asrEngine.createStreamingSession() else null
+        val englishStream = if (language == "en") englishAsrEngine.createStreamingSession() else null
+        var finalStreamingText: String? = null
+        var streamingInferenceMs = 0L
+        var lastPartial = ""
         val vad = vadEngine.get()
         val minimumBytes = AudioRecord.getMinBufferSize(
             sampleRate,
@@ -939,6 +1006,18 @@ class MainActivity : Activity() {
                 if (count < 0) error("AudioRecord.read failed: " + count)
                 if (count == 0) continue
                 val samples = FloatArray(count) { block[it] / 32768.0f }
+                val decodeStarted = SystemClock.elapsedRealtimeNanos()
+                val partial = when (language) {
+                    "es" -> spanishStream?.accept(samples).orEmpty()
+                    "en" -> englishStream?.accept(samples).orEmpty()
+                    else -> ""
+                }
+                streamingInferenceMs +=
+                    (SystemClock.elapsedRealtimeNanos() - decodeStarted) / 1_000_000L
+                if (partial.isNotBlank() && partial != lastPartial) {
+                    lastPartial = partial
+                    onPartialText(partial)
+                }
                 vad.acceptWaveform(samples)
                 if (vad.isSpeechDetected()) heardSpeech = true
                 while (!vad.empty()) {
@@ -965,12 +1044,22 @@ class MainActivity : Activity() {
                     totalSamples += speech.size
                 }
             }
+            val finishStarted = SystemClock.elapsedRealtimeNanos()
+            finalStreamingText = when (language) {
+                "es" -> spanishStream?.finish()
+                "en" -> englishStream?.finish()
+                else -> null
+            }
+            streamingInferenceMs +=
+                (SystemClock.elapsedRealtimeNanos() - finishStarted) / 1_000_000L
         } finally {
             try {
                 if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
             } catch (_: Exception) {
             }
             recorder.release()
+            spanishStream?.close()
+            englishStream?.close()
         }
         if (totalSamples == 0) error("VAD не выделил речевой сегмент")
         val output = ShortArray(totalSamples)
@@ -980,7 +1069,7 @@ class MainActivity : Activity() {
                 output[offset++] = (sample.coerceIn(-1.0f, 1.0f) * 32767.0f).toInt().toShort()
             }
         }
-        return output
+        return CapturedSpeech(output, finalStreamingText, streamingInferenceMs)
     }
 
     private fun confirmTranslationCleanup() {
@@ -1957,9 +2046,26 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level < TRIM_MEMORY_RUNNING_LOW || isFinishing || isDestroyed) return
+        worker.execute {
+            if (!voiceCaptureActive &&
+                (!::continuousModeCheckBox.isInitialized || !continuousModeCheckBox.isChecked)
+            ) {
+                asrEngine.close()
+                russianAsrEngine.close()
+                englishAsrEngine.close()
+                if (level >= TRIM_MEMORY_COMPLETE) supertonicTtsEngine.close()
+                diagnostics.event("MEMORY_TRIM level=" + level)
+            }
+        }
+    }
+
     override fun onDestroy() {
         diagnostics.stage("activity_destroyed")
         diagnostics.endSession()
+        stopVoiceSessionService()
         stopVoiceCaptureRequested = true
         activeTurnId += 1L
         supertonicTtsEngine.stop()
